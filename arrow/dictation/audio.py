@@ -143,14 +143,6 @@ def has_signal(samples: np.ndarray) -> bool:
     return samples.size >= SAMPLE_RATE // 10 and float(np.max(np.abs(samples))) >= 0.004
 
 
-def load_inference_runtime():
-    """Load ONNX before CTranslate2 in the frozen Windows process."""
-    import onnxruntime
-    from faster_whisper import WhisperModel
-
-    return onnxruntime, WhisperModel
-
-
 class LocalSpeech:
     """One cached model. Calls are serialized on the transcription worker."""
 
@@ -164,7 +156,8 @@ class LocalSpeech:
             if self._model_name != model or self._engine is None:
                 if not model_installed(model):
                     raise RuntimeError("Download the selected Whisper model in Dictation settings.")
-                _, WhisperModel = load_inference_runtime()
+                from faster_whisper import WhisperModel
+
                 self._engine = WhisperModel(str(model_path(model)), device="cpu", compute_type="int8",
                                             local_files_only=True)
                 self._model_name = model

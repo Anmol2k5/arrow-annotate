@@ -16,11 +16,9 @@ if __name__ == "__main__":
 
         error = ""
         try:
-            from arrow.dictation.audio import load_inference_runtime
-
-            onnxruntime, _ = load_inference_runtime()
             import faster_whisper
             import hf_xet  # noqa: F401
+            import onnxruntime
             import pyaudio  # noqa: F401
             from ctranslate2 import get_supported_compute_types
 
