@@ -6,13 +6,12 @@ your task, see the screenshots you took, and verify its own work.
 > Verified on Windows against **Claude Code 2.1.205** (`claude --version`).
 > The `claude mcp list` health check reported `✔ Connected`, and a real stdio
 > JSON-RPC round-trip returned both a task manifest and a valid PNG image
-> block. Codex is **not installed** on the verification machine, so its setup
-> below is unverified — see [`codex-mcp-setup.md`](./codex-mcp-setup.md).
+> block. See [`codex-mcp-setup.md`](./codex-mcp-setup.md) for Codex registration.
 
 ## Register
 
 ```powershell
-claude mcp add arrow -- .\.venv\Scripts\python.exe -m arrow.mcp.server
+claude mcp add arrow -e "PYTHONPATH=C:\path\to\arrow-annotate" -- "C:\path\to\arrow-annotate\.venv\Scripts\python.exe" -m arrow.mcp.server
 claude mcp list        # expect: arrow: ... - Connected
 ```
 

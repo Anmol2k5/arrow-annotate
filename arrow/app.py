@@ -9,6 +9,7 @@ from typing import Optional
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from arrow.capture.coordinate_mapper import CoordinateMapper
 from arrow.capture.point_capture import PointCaptureCoordinator, PointCaptureRequest
 from arrow.capture.screenshot_service import ScreenshotService
 from arrow.capture.session import Annotation, CaptureMode, CaptureState, SessionManager
@@ -23,6 +24,7 @@ from arrow.storage.task_repository import TaskRepository
 from arrow.ui.agent_bridge import AgentPointerBridge
 from arrow.ui.agent_pointer import AgentPointerWindow
 from arrow.ui.approval_panel import ApprovalPanel
+from arrow.ui.dictation import DictationController
 from arrow.ui.notch import DynamicNotch
 from arrow.ui.overlay import SelectionOverlay
 from arrow.ui.voice_input import VoiceInput
@@ -101,6 +103,8 @@ def main():
     # -- Setup Highlight Overlay & Voice Input --
     overlay = SelectionOverlay()
     voice = VoiceInput(enabled=cfg.voice_transcription != "off")
+    dictation = DictationController(lambda: voice.phase != "mic" and not overlay.isVisible())
+    notch.on_dictation_settings = dictation.show_settings
 
     # -- Setup Session Manager --
     session_manager = SessionManager()
@@ -188,6 +192,7 @@ def main():
         bridge=ui_bridge,
         on_status=notch.set_status,
         screenshot_service_factory=ScreenshotService,
+        on_ready=lambda capture_id: _refresh_preview(capture_id),
     )
 
     import time
@@ -266,10 +271,8 @@ def main():
 
             QTimer.singleShot(0, overlay.show_overlay)
             # Pass capture_id to voice input
-            if voice.enabled:
+            if voice.enabled and not dictation.microphone_busy:
                 QTimer.singleShot(0, lambda: voice.start_listening(capture_id))
-                # Show waveform in notch idle pill
-                QTimer.singleShot(0, lambda: notch.set_recording(True))
         else:
             finish_annotation()
 
@@ -285,8 +288,6 @@ def main():
         is_annotating = False
         QTimer.singleShot(0, overlay.hide_overlay)
         QTimer.singleShot(0, voice.stop_listening)
-        # Restore logo in notch idle pill
-        QTimer.singleShot(0, lambda: notch.set_recording(False))
 
     def on_overlay_cancelled():
         """Escape was pressed: abort the capture without a screenshot."""
@@ -294,7 +295,6 @@ def main():
         is_annotating = False
         current_voice_text = ""
         QTimer.singleShot(0, voice.stop_listening)
-        QTimer.singleShot(0, lambda: notch.set_recording(False))
         session = session_manager.active_session
         if session is not None:
             try:
@@ -377,6 +377,7 @@ def main():
             cursor=_get_cursor_position(),
             window_title=_get_foreground_title(),
             instruction=current_voice_text,
+            mapper=CoordinateMapper.from_qt(),
             project_dir=orchestrator.project_dir,
         )
 
@@ -385,7 +386,6 @@ def main():
         # the worker still owns it and must be allowed to finish and persist.
         is_annotating = False
         QTimer.singleShot(0, voice.stop_listening)
-        QTimer.singleShot(0, lambda: notch.set_recording(False))
 
         if not point_capture.begin(request, session, lambda: overlay.cancel_overlay()):
             log.debug("Point capture rejected for %s", request.capture_id)
@@ -411,26 +411,26 @@ def main():
         cursor_x, cursor_y = _get_cursor_position()
         window_title = _get_foreground_title()
 
+        # Create annotations from the overlay result (source + optional destination)
+        data = result.to_dict()
+        source_rect = data.get("source") or data
+        dest_rect = data.get("destination")
+        rect = source_rect
+
         # Capture raw screenshot on main thread (with overlay auto-hiding).
         # Error boundary: a failed screenshot must FAIL the session, not
         # wedge it in COLLECTING_CONTEXT or crash the Qt slot.
         screenshot_service = ScreenshotService()
         try:
-            raw_img, screen_info, mapper = screenshot_service.capture_raw(overlay)
+            raw_img, screen_info, mapper = screenshot_service.capture_raw(overlay, regions=[r for r in (source_rect, dest_rect) if r])
         except Exception as e:
             log.error("Screenshot capture failed: %s", e)
             session_manager.fail_if_active(capture_id, f"screenshot failed: {e}")
             is_annotating = False
             ui_bridge.post_for(capture_id, lambda: notch.set_status("Screenshot failed"))
             QTimer.singleShot(0, voice.stop_listening)
-            QTimer.singleShot(0, lambda: notch.set_recording(False))
             return
 
-        # Create annotations from the overlay result (source + optional destination)
-        data = result.to_dict()
-        source_rect = data.get("source") or data
-        dest_rect = data.get("destination")
-        rect = source_rect
 
         annotations = [
             Annotation(
@@ -517,11 +517,11 @@ def main():
         # Selection consumed: return the toggle to idle so the next hotkey
         # press starts a fresh capture instead of being swallowed.
         is_annotating = False
-        QTimer.singleShot(0, lambda: notch.set_recording(False))
 
     def _refresh_preview(capture_id):
         if not session_manager.is_active(capture_id):
             return
+        notch.set_status("")
         notch.refresh_screenshots()
         # A finished capture may have joined the active task; resync the shelf.
         shelf = getattr(notch, "task_shelf", None)
@@ -595,6 +595,7 @@ def main():
         keyboard.add_hotkey("ctrl+shift+space", hotkey_bridge.triggered.emit)
         # Explicit finish: never starts a capture, only completes one.
         keyboard.add_hotkey("ctrl+shift+enter", hotkey_bridge.finish_triggered.emit)
+        dictation.install_hook()
     except Exception as e:
         log.warning("Could not register global hotkey: %s", e)
 
@@ -617,6 +618,7 @@ def main():
     # -- Graceful shutdown: release hotkey, timers, mic and local server --
     def _cleanup():
         log.info("Shutting down Arrow Annotate")
+        dictation.close()
         try:
             import keyboard
             keyboard.unhook_all_hotkeys()

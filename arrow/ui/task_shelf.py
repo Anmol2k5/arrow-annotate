@@ -167,7 +167,9 @@ class TaskShelf(QWidget):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
         )
         self.task_select.currentIndexChanged.connect(self._on_task_changed)
-        top.addWidget(QLabel("Task", self))
+        task_label = QLabel("Task", self)
+        task_label.setStyleSheet("color: #93A8C7;")
+        top.addWidget(task_label)
         top.addWidget(self.task_select, 1)
 
         self.state_label = QLabel("", self)
@@ -197,8 +199,6 @@ class TaskShelf(QWidget):
         # -- capture shelf --------------------------------------------------
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setMinimumHeight(84)
-        self._scroll.setMaximumHeight(132)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet(
@@ -279,6 +279,7 @@ class TaskShelf(QWidget):
 
         task = self._repo.get_task(self._task_id) if self._task_id else None
         if task is None:
+            self._scroll.hide()
             self.title_edit.clear()
             self.instruction_edit.clear()
             self.state_label.setText("")
@@ -301,6 +302,12 @@ class TaskShelf(QWidget):
             row.copy_requested.connect(self._copy_capture)
             self._hbox.insertWidget(self._hbox.count() - 1, row)
             self._rows.append(row)
+        self._scroll.setVisible(bool(self._rows))
+        if self._rows:
+            row_height = max(row.sizeHint().height() for row in self._rows)
+            scrollbar = self._scroll.horizontalScrollBar()
+            scrollbar_height = scrollbar.sizeHint().height() if scrollbar is not None else 0
+            self._scroll.setFixedHeight(row_height + scrollbar_height)
         self.changed.emit()
 
     # -- edits -------------------------------------------------------------

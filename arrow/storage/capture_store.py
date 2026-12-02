@@ -48,6 +48,14 @@ class CaptureStore:
                 None
             ))
 
+            conn.execute(
+                """INSERT INTO change_requests (capture_id, created_at, updated_at, status, data)
+                   VALUES (?, ?, ?, 'ready', ?)
+                   ON CONFLICT(capture_id) DO UPDATE SET
+                       updated_at=excluded.updated_at, data=excluded.data""",
+                (record.id, record.timestamp, record.timestamp, json.dumps(record.change_request or {})),
+            )
+
             # Store asset rows: the annotated screenshot (queried as
             # type='screenshot') plus every other file the pipeline produced.
             conn.execute('DELETE FROM assets WHERE capture_id = ?', (record.id,))
@@ -167,6 +175,10 @@ class CaptureStore:
             conn.execute(
                 "UPDATE contexts SET data = ? WHERE capture_id = ?",
                 (json.dumps(cdata), capture_id),
+            )
+            conn.execute(
+                "UPDATE change_requests SET data = ? WHERE capture_id = ?",
+                (json.dumps(change_request or {}), capture_id),
             )
             if annotation_text is not None:
                 conn.execute(

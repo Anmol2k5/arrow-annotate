@@ -245,12 +245,8 @@ def _get_ocr():  # pragma: no cover - heavy optional dependency
 
 
 def _default_ocr_provider(x: int, y: int) -> "tuple[Optional[str], list[OCRCandidate]]":  # pragma: no cover
-    ocr = _get_ocr()
-    if ocr is None:
-        return None, []
     try:
         import mss
-        import numpy as np
         from PIL import Image
 
         with mss.mss() as sct:
@@ -268,34 +264,29 @@ def _default_ocr_provider(x: int, y: int) -> "tuple[Optional[str], list[OCRCandi
             raw = sct.grab(monitor)
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
-        result, _ = ocr(np.array(img))
-        if not result:
-            return monitor_name, []
-
-        local_x = x - monitor["left"]
-        local_y = y - monitor["top"]
-
-        candidates: list[OCRCandidate] = []
-        for det in result:
-            try:
-                box, text, conf = det
-            except Exception:
-                continue
-            xs = [int(p[0]) for p in box]
-            ys = [int(p[1]) for p in box]
-            rect = Rect(left=min(xs), top=min(ys), right=max(xs), bottom=max(ys))
-            candidates.append(OCRCandidate(
-                text=text, bounding_rect=rect, confidence=float(conf),
-                monitor=monitor_name,
-            ))
-
-        containing = [c for c in candidates if c.bounding_rect.contains(local_x, local_y)]
-        chosen = containing if containing else candidates
-        chosen.sort(key=lambda c: c.confidence, reverse=True)
-        return monitor_name, chosen[:5]
+        return monitor_name, ocr_candidates(img, x - monitor["left"], y - monitor["top"], monitor_name)
     except Exception as e:
         log.debug("OCR provider failed: %s", e)
         return None, []
+
+
+def ocr_candidates(image, x: int, y: int, monitor: str) -> list[OCRCandidate]:
+    """Read text containing the indicated pixel in the supplied screenshot."""
+    import numpy as np
+
+    ocr = _get_ocr()
+    if ocr is None:
+        return []
+    result, _ = ocr(np.asarray(image))
+    candidates = []
+    for box, text, confidence in result or []:
+        xs, ys = zip(*box)
+        rect = Rect(left=int(min(xs)), top=int(min(ys)), right=int(max(xs)), bottom=int(max(ys)))
+        if rect.contains(x, y):
+            candidates.append(OCRCandidate(
+                text=text, bounding_rect=rect, confidence=float(confidence), monitor=monitor,
+            ))
+    return sorted(candidates, key=lambda c: c.confidence, reverse=True)[:5]
 
 
 # ---------------------------------------------------------------------------

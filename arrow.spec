@@ -12,9 +12,7 @@ User data never lives next to the executable: everything resolves through
 from Program Files.
 """
 
-import os
-
-block_cipher = None
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
 
 # uiautomation is imported lazily by the resolvers but must ship.
 hidden = [
@@ -23,14 +21,19 @@ hidden = [
     "mss.windows",
     "PIL._tkinter_finder",
     "speech_recognition",
+    "pyaudio",
+    "hf_xet",
 ]
 
-datas = []
+# Bundle the VAD, native inference libraries and package metadata. Whisper
+# weights are downloaded explicitly from Dictation settings into ARROW_HOME.
+datas = collect_data_files("faster_whisper") + copy_metadata("huggingface_hub")
+binaries = collect_dynamic_libs("ctranslate2")
 
 a = Analysis(
     ["main.py"],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hidden,
     hookspath=[],
@@ -42,13 +45,10 @@ a = Analysis(
         "pytest", "mypy", "ruff", "tkinter", "IPython", "notebook",
         "matplotlib", "pandas", "scipy", "setuptools._distutils",
     ],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
@@ -74,7 +74,6 @@ exe = EXE(
 coll = COLLECT(
     exe,
     a.binaries,
-    a.zipfiles,
     a.datas,
     strip=False,
     upx=False,

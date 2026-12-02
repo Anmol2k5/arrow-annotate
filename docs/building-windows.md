@@ -3,15 +3,21 @@
 ## Quick build
 
 ```powershell
-cd D:\projects\bluely
-.\.venv\Scripts\python.exe -m pip install pyinstaller
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt "pyinstaller>=6,<7"
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean arrow.spec
+$smoke = Start-Process -FilePath ".\dist\ArrowAnnotate\ArrowAnnotate.exe" -ArgumentList "--check-runtime" -Wait -PassThru
+$smoke.ExitCode
 ```
 
 Output: `dist\ArrowAnnotate\ArrowAnnotate.exe`.
 
 Ship the whole `dist\ArrowAnnotate\` **folder**, not just the exe — the
-executable loads its dependencies from it.
+executable loads its dependencies from it. Windows CI builds and smoke-checks
+the folder before uploading it as the `ArrowAnnotate-windows` artifact.
+`--check-runtime` returns 0 when the microphone and local INT8 inference
+libraries import and the bundled VAD model is present. It requires neither a
+microphone device nor a Whisper model download.
 
 ## What the spec does, and why
 
@@ -36,6 +42,7 @@ Nothing is written next to the executable. Everything resolves through
   arrow.db            capture + task metadata
   screenshots/        raw, annotated and crop images
   captures/           generated context files
+  dictation/models/   Whisper weights downloaded from Dictation settings
   token               per-install API bearer token
   logs/
 ```
@@ -45,9 +52,20 @@ writable by a normal user. `ARROW_DB_PATH` overrides just the database.
 
 ## First run
 
-The first launch applies migrations (schema version 3). If a database
+The first launch applies any pending database migrations. If a database
 created by an older release is sitting in the checkout, it is moved into
 `ARROW_HOME` once, and is **never** overwritten if one already exists there.
+
+On the first dictation setup, open the notch’s **Dictation settings** to
+choose a language, test the microphone, download a model, and enable the hotkey.
+The executable includes the inference runtime. Whisper weights download only
+when requested and are reused across upgrades that use the same `ARROW_HOME`.
+
+For direct sends, install and sign in to the official Codex or Claude Code CLI,
+then restart Arrow so the graphical process inherits the updated PATH. Arrow
+launches native executables and resolves official npm launchers without running
+a shell. See [Codex MCP setup](codex-mcp-setup.md) and
+[Claude MCP setup](claude-mcp-setup.md) to register Arrow from a source checkout.
 
 ## Enabling the agent pointer and actions
 

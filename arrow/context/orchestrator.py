@@ -151,7 +151,7 @@ class ContextOrchestrator:
         """
         try:
             if raw_img is None or screen_info is None or mapper is None:
-                raw_img, screen_info, mapper = self.screenshot_service.capture_raw(overlay)
+                raw_img, screen_info, mapper = self.screenshot_service.capture_raw(overlay, regions=[rect])
 
             # 1. Freeze annotation scene (prefer pre-frozen session annotations).
             annotations = self._freeze_annotations(session, rect)
@@ -160,17 +160,18 @@ class ContextOrchestrator:
             source_ann = next((a for a in annotations if a.role == "source"), None)
             dest_ann = next((a for a in annotations if a.role == "destination"), None)
 
-            source = self._resolve_anchor("source", source_ann) if source_ann else None
-            destination = self._resolve_anchor("destination", dest_ann) if dest_ann else None
+            source = self._resolve_anchor("source", source_ann, mapper, target) if source_ann else None
+            destination = self._resolve_anchor("destination", dest_ann, mapper) if dest_ann else None
 
             # 3. Repository context (dev-server URL inferred from the page).
             page_url = ((source.context if source is not None else None) or {}).get("pageUrl")
             repo = collect_repository_context(self.project_dir, page_url=page_url)
 
             # 4. Render annotated screenshot + crops (off-screen, pure PIL).
-            annotated_img = self.screenshot_service.render_annotations(raw_img, annotations, mapper)
+            frame_mapper = CoordinateMapper([screen_info])
+            annotated_img = self.screenshot_service.render_annotations(raw_img, annotations, frame_mapper)
             source_crop, dest_crop, context_crop = self.screenshot_service.generate_crops(
-                raw_img, annotations, mapper
+                raw_img, annotations, mapper, screen_info
             )
 
             # 4b. Agent-optimized copies (≤1568px long edge, ~2K tokens each).
@@ -309,7 +310,9 @@ class ContextOrchestrator:
     # Anchor resolution cascade: browser DOM → native UIA/title → visual
     # ------------------------------------------------------------------
 
-    def _resolve_anchor(self, role: str, ann: Annotation) -> AnchorResolution:
+    def _resolve_anchor(
+        self, role: str, ann: Annotation, mapper: CoordinateMapper, target: Optional[dict] = None,
+    ) -> AnchorResolution:
         x, y, w, h = (
             ann.geometry.get("x", 0.0),
             ann.geometry.get("y", 0.0),
@@ -319,7 +322,8 @@ class ContextOrchestrator:
         cx, cy = int(x + w / 2), int(y + h / 2)
 
         # Tier 1: browser extension DOM inspection (richest, exact).
-        element = self._browser_inspect(cx, cy)
+        point = (target or {}).get("point") or {"x": cx, "y": cy}
+        element = self._browser_inspect(point["x"], point["y"])
         if element is not None:
             return AnchorResolution(
                 role=role,
@@ -331,7 +335,20 @@ class ContextOrchestrator:
             )
 
         # Tier 2: native UIA / window-title / URL resolution.
-        native = self._native_resolve((x, y, w, h))
+        if target and target.get("resolution_method") in {"windows_uia", "ocr"}:
+            context = dict(target.get("element") or {})
+            context.update(target)
+            context["name"] = target.get("label", "")
+            context["source"] = target["resolution_method"]
+            return AnchorResolution(
+                role=role, context=context, source=target["resolution_method"],
+                confidence=target.get("confidence", 0.0), resolved=True,
+            )
+        screen, pixel_rect = mapper.virtual_rect_to_physical_rect(x, y, w, h)
+        native = self._native_resolve((
+            screen.x + pixel_rect["x"], screen.y + pixel_rect["y"],
+            pixel_rect["width"], pixel_rect["height"],
+        ))
         if native is not None:
             return AnchorResolution(
                 role=role,

@@ -11,35 +11,23 @@ The server speaks JSON-RPC 2.0 over stdio:
 python -m arrow.mcp.server
 ```
 
-It reads captures from the Arrow SQLite database (default: `arrow.db` in the
-project root, override with `ARROW_DB_PATH`).
+The desktop app and the MCP server use `ARROW_HOME` (default `~/.arrow`).
+Set the same `ARROW_HOME` for both if you use a custom location.
 
 ## Register with Codex
 
-Add Arrow to your Codex MCP configuration.
+Use the full path to Arrow's virtual environment and add the Arrow checkout
+to Python's module search path. This lets Codex launch the server while
+working in a different repository:
 
-### Project-level
-
-Create `.codex/mcp.json` in your repository:
-
-```json
-{
-  "mcpServers": {
-    "arrow": {
-      "command": "python",
-      "args": ["-m", "arrow.mcp.server"],
-      "env": {
-        "ARROW_DB_PATH": "C:\\path\\to\\arrow.db"
-      }
-    }
-  }
-}
+```powershell
+codex mcp add arrow --env "PYTHONPATH=C:\path\to\arrow-annotate" -- "C:\path\to\arrow-annotate\.venv\Scripts\python.exe" -m arrow.mcp.server
+codex mcp get arrow
 ```
 
-### Global
-
-Add the same `arrow` entry to your global Codex config (`~/.codex/config.toml`
-or the equivalent MCP servers file for your Codex version).
+Restart the Codex session after registering Arrow. For grouped captures, ask
+Codex for the latest Arrow task. It can call `arrow_get_latest_task` for the
+manifest and `arrow_get_capture_image` for each capture.
 
 ## Available tools
 

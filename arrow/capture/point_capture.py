@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Tuple
 
+from arrow.capture.coordinate_mapper import CoordinateMapper, ScreenInfo
 from arrow.capture.session import Annotation, CaptureMode, CaptureState, SessionManager
 
 log = logging.getLogger("arrow.capture.point_capture")
@@ -47,6 +48,7 @@ class PointCaptureRequest:
     window_title: str = ""
     instruction: str = ""
     project_dir: Optional[str] = None
+    mapper: Optional[CoordinateMapper] = None
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -69,11 +71,13 @@ class PointCaptureCoordinator:
         screenshot_service_factory: Callable[[], Any],
         resolver_factory: Optional[Callable[[], Any]] = None,
         spawn: Optional[Callable[[Callable[[], None]], None]] = None,
+        on_ready: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.sessions = session_manager
         self.orchestrator = orchestrator
         self.bridge = bridge
         self.on_status = on_status
+        self._on_ready = on_ready
         self._new_screenshot_service = screenshot_service_factory
         self._new_resolver = resolver_factory
         # Injectable so tests run synchronously and deterministically.
@@ -136,12 +140,18 @@ class PointCaptureCoordinator:
             if capture_id is None or self._in_flight == capture_id:
                 self._in_flight = None
 
-    def _resolve(self, request: PointCaptureRequest) -> Any:
+    def _resolve(self, request: PointCaptureRequest, raw_img: Any, screen: Optional[ScreenInfo]) -> Any:
+        from arrow.context.native_resolver import NativeContextResolver, ocr_candidates
         from arrow.context.point_target import resolve_point_target
 
         resolver = self._new_resolver() if self._new_resolver else None
+        if resolver is None and screen is not None:
+            def read_frame(x: int, y: int):
+                return screen.name, ocr_candidates(raw_img, x - screen.x, y - screen.y, screen.name)
+
+            resolver = NativeContextResolver(ocr_provider=read_frame)
         return resolve_point_target(
-            request.x, request.y, desktop_bounds=request.desktop_bounds, resolver=resolver
+            request.x, request.y, desktop_bounds=request.desktop_bounds, resolver=resolver, screen=screen,
         )
 
     def _run(self, request: PointCaptureRequest, session: Any) -> None:
@@ -150,7 +160,23 @@ class PointCaptureCoordinator:
             if not self.sessions.is_active(capture_id):
                 return  # cancelled before acquisition: never persist
 
-            target = self._resolve(request)
+            try:
+                capture = self._new_screenshot_service().capture_raw
+                if request.mapper is None:
+                    raw_img, screen_info, mapper = capture()
+                else:
+                    click = {"x": request.x, "y": request.y, "width": 1, "height": 1}
+                    raw_img, screen_info, mapper = capture(regions=[click], mapper=request.mapper)
+            except Exception as e:
+                log.error("Point capture screenshot failed: %s", e)
+                if self.sessions.fail_if_active(capture_id, f"screenshot failed: {e}"):
+                    self._notify(capture_id, "Capture failed")
+                return
+
+            if not self.sessions.is_active(capture_id):
+                return  # cancelled during acquisition: discard the image
+
+            target = self._resolve(request, raw_img, screen_info if request.mapper else None)
 
             if not self.sessions.is_active(capture_id):
                 return
@@ -164,17 +190,6 @@ class PointCaptureCoordinator:
                     geometry=dict(target.rect),
                 )
             ]
-
-            try:
-                raw_img, screen_info, mapper = self._new_screenshot_service().capture_raw()
-            except Exception as e:
-                log.error("Point capture screenshot failed: %s", e)
-                if self.sessions.fail_if_active(capture_id, f"screenshot failed: {e}"):
-                    self._notify(capture_id, "Capture failed")
-                return
-
-            if not self.sessions.is_active(capture_id):
-                return  # cancelled during acquisition: discard the image
 
             try:
                 self.sessions.transition_to(CaptureState.PROCESSING)
@@ -210,7 +225,9 @@ class PointCaptureCoordinator:
             except ValueError:
                 return
 
-            self._notify(capture_id, "")
+            on_ready = self._on_ready
+            if on_ready is not None:
+                self.bridge.post_for(capture_id, lambda: on_ready(capture_id))
         finally:
             self._clear_in_flight(capture_id)
 

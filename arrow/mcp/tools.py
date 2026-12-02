@@ -647,12 +647,13 @@ class ArrowTools:
         import base64
         import os
 
+        from arrow.mcp.resources import ASSET_TYPES
+
         cap = self._require(args)
         asset = args.get("asset") or "screenshot"
         assets = cap.get("assets") or {}
-        path = assets.get(asset)
-        if not path:
-            # Fall back to the capture's primary screenshot.
+        path = next((assets[key] for key in ASSET_TYPES.get(asset, (asset,)) if assets.get(key)), None)
+        if not path and asset not in ASSET_TYPES:
             path = assets.get("screenshot")
             asset = "screenshot"
         if not path:

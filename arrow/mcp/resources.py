@@ -19,15 +19,15 @@ from typing import Optional
 
 from arrow.storage.repository import Repository
 
-# Resource asset key -> stored asset type.
-_ASSET_KEYS = {
-    "raw": "raw",
-    "annotated": "annotated",
-    "context-crop": "context-crop",
-    "source-crop": "source-crop",
-    "destination-crop": "destination-crop",
-    "agent-annotated": "agent-annotated",
-    "agent-crop": "agent-crop",
+# Each resource key accepts the historical and current SQLite asset names.
+ASSET_TYPES = {
+    "raw": ("raw",),
+    "annotated": ("annotated", "screenshot"),
+    "context-crop": ("context-crop", "context_crop"),
+    "source-crop": ("source-crop", "source_crop"),
+    "destination-crop": ("destination-crop", "destination_crop"),
+    "agent-annotated": ("agent-annotated",),
+    "agent-crop": ("agent-crop",),
 }
 
 _URI_RE = re.compile(r"^arrow://captures/(?P<cid>[^/]+)/(?P<asset>[a-z-]+)$")
@@ -45,8 +45,8 @@ class ResourceProvider:
     def list_resources(self) -> list[dict]:
         resources: list[dict] = []
         for cap in self.repo.list_captures(limit=100):
-            for asset_key in cap.get("assets", {}):
-                if asset_key in _ASSET_KEYS:
+            for asset_key, asset_types in ASSET_TYPES.items():
+                if any(asset in cap["assets"] for asset in asset_types):
                     resources.append({
                         "uri": self.uri_for(cap["capture_id"], asset_key),
                         "name": f"{cap['capture_id']} {asset_key}",
@@ -59,12 +59,10 @@ class ResourceProvider:
         if not m:
             return None
         asset_key = m.group("asset")
-        asset_type = _ASSET_KEYS.get(asset_key)
-        if not asset_type:
-            return None
-        path = self.repo.get_asset_path(m.group("cid"), asset_type)
-        if path and os.path.isfile(path):
-            return path
+        for asset_type in ASSET_TYPES.get(asset_key, ()):
+            path = self.repo.get_asset_path(m.group("cid"), asset_type)
+            if path and os.path.isfile(path):
+                return path
         return None
 
     def read_resource(self, uri: str) -> dict:

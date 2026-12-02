@@ -312,3 +312,37 @@ def test_tools_constructor_stays_backward_compatible(tmp_path):
     """Existing callers pass only a repository."""
     tools = ArrowTools(Repository(str(tmp_path / "x.db")))
     assert "arrow_get_latest_change_request" in tools.names()
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_mcp_reads_capture_saved_by_desktop_store(wired, tmp_path, legacy):
+    from arrow.storage.capture_store import CaptureStore
+    from arrow.storage.schemas import CaptureRecord
+
+    _, _, _, db = wired
+    annotated = tmp_path / "annotated.png"
+    annotated.write_bytes(PNG)
+    crop = tmp_path / "crop.png"
+    crop.write_bytes(PNG)
+    store = CaptureStore(db)
+    store.add(CaptureRecord(
+        id="desktop", timestamp="2026-12-01T00:00:00+00:00",
+        screenshot_path=str(annotated),
+        change_request={"raw_user_request": "Move the button"},
+        assets={"annotated": str(annotated), "source_crop": str(crop)},
+    ))
+    if legacy:
+        with get_db_connection(db) as conn:
+            conn.execute("DELETE FROM change_requests")
+            conn.execute("PRAGMA user_version = 3")
+            conn.commit()
+    server = MCPServer(db_path=db)
+    for asset in ("screenshot", "annotated", "source-crop"):
+        result = _call(server, "arrow_get_capture_image", {"capture_id": "desktop", "asset": asset})
+        block = result["result"]["content"][0]
+        assert block["type"] == "image"
+        assert base64.b64decode(block["data"]) == PNG
+    assert server.resources.resolve_path("arrow://captures/desktop/source-crop") == str(crop)
+
+    store.update_change_request("desktop", {"raw_user_request": "Move the label"})
+    result = _call(server, "arrow_get_latest_change_request")
+    assert json.loads(result["result"]["content"][0]["text"])["raw_user_request"] == "Move the label"

@@ -253,7 +253,10 @@ async function handleInspect(msg, socket) {
 
   let tabs = [];
   try {
-    tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const browserWindow = await chrome.windows.getLastFocused();
+    if (browserWindow.focused) {
+      tabs = await chrome.tabs.query({ active: true, windowId: browserWindow.id });
+    }
   } catch (e) {
     send({ type: "inspect_result", id: msg.id, error: "Cannot query tabs: " + e.message });
     return;
@@ -265,9 +268,12 @@ async function handleInspect(msg, socket) {
 
   // The content script is no longer declared for all sites: it is injected
   // on demand, only when the desktop app asks to inspect the active tab.
+  const tabId = tabs[0].id;
+  const zoom = await chrome.tabs.getZoom(tabId).catch(() => 1);
+  const inspect = { ...msg, zoom };
   let result = null;
   try {
-    result = await chrome.tabs.sendMessage(tabs[0].id, msg);
+    result = await chrome.tabs.sendMessage(tabId, inspect);
   } catch (e) {
     // Not injected yet (or the page was reloaded) — inject and retry once.
     try {
@@ -275,7 +281,7 @@ async function handleInspect(msg, socket) {
         target: { tabId: tabs[0].id },
         files: ["content.js"],
       });
-      result = await chrome.tabs.sendMessage(tabs[0].id, msg);
+      result = await chrome.tabs.sendMessage(tabId, inspect);
     } catch (injectErr) {
       const text = String(injectErr && injectErr.message ? injectErr.message : injectErr);
       // Check the permission case first: Chrome phrases missing host access

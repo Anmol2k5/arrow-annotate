@@ -13,4 +13,14 @@ if platform.system() != "Windows":
 from arrow.app import main
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-runtime"]:
+        from pathlib import Path
+
+        import faster_whisper
+        import hf_xet  # noqa: F401
+        import pyaudio  # noqa: F401
+        from ctranslate2 import get_supported_compute_types
+
+        assets = Path(faster_whisper.__file__).parent / "assets"
+        sys.exit(0 if any(assets.glob("silero_vad*.onnx")) and "int8" in get_supported_compute_types("cpu") else 1)
     main()

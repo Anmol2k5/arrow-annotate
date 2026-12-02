@@ -139,3 +139,47 @@ def test_crops_generation():
     # With 100px padding: Xs range 50 - 100 = 0 to 400 + 100 = 500. Ys range 0 to 500.
     # Expected size: 500x500
     assert context_crop.size == (500, 500)
+
+
+def test_capture_composes_the_selected_monitors_at_mixed_scale(monkeypatch):
+    from types import SimpleNamespace
+
+    mapper = CoordinateMapper([
+        ScreenInfo("left", (-80, 0, 64, 48), 1.25),
+        ScreenInfo("right", (0, 0, 64, 48), 1),
+    ])
+
+    class CaptureBackend:
+        monitors = [
+            {"left": -80, "top": 0, "width": 144, "height": 60},
+            {"left": 0, "top": 0, "width": 64, "height": 48},
+            {"left": -80, "top": 0, "width": 80, "height": 60},
+        ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def grab(self, monitor):
+            size = (monitor["width"], monitor["height"])
+            pixel = b"\x00\x00\xff\x00" if monitor["left"] < 0 else b"\xff\x00\x00\x00"
+            return SimpleNamespace(size=size, bgra=pixel * (size[0] * size[1]))
+
+    monkeypatch.setattr("arrow.capture.screenshot_service.mss.mss", CaptureBackend)
+    source_box = {"x": -60, "y": 5, "width": 10, "height": 10}
+    destination_box = {"x": 20, "y": 5, "width": 10, "height": 10}
+    service = ScreenshotService()
+    point_image, point_screen, _ = service.capture_raw(regions=[source_box], mapper=mapper)
+    assert point_screen.name == "left"
+    assert point_image.getpixel((25, 10)) == (255, 0, 0)
+
+    frame, screen, _ = service.capture_raw(regions=[source_box, destination_box], mapper=mapper)
+    annotations = [
+        Annotation(id="s", type="rectangle", role="source", geometry=source_box),
+        Annotation(id="d", type="rectangle", role="destination", geometry=destination_box),
+    ]
+    source, destination, _ = service.generate_crops(frame, annotations, mapper, screen)
+    assert source is not None and source.size == (10, 10) and source.getpixel((5, 5)) == (255, 0, 0)
+    assert destination is not None and destination.size == (10, 10) and destination.getpixel((5, 5)) == (0, 0, 255)

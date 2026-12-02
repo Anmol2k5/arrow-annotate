@@ -29,7 +29,7 @@ class FakeProcess:
 
 
 def _which_yes(name):
-    return f"/usr/bin/{name}"
+    return f"/usr/bin/{name}.exe"
 
 
 def _which_no(name):
@@ -162,3 +162,52 @@ def test_confirm_command_allows_when_confirmed(tmp_path):
 
 def test_default_deny_returns_false():
     assert default_deny(SafetyCategory.PUSH, "git push") is False
+
+
+def test_cli_handoffs_attach_the_agent_image(tmp_path):
+    import base64
+    import json
+
+    from PIL import Image
+
+    image = tmp_path / "agent screenshot.png"
+    Image.new("RGB", (2, 2), "blue").save(image)
+    request = RunRequest(
+        capture_id="cap1", repository_path=str(tmp_path), prompt="Describe the selected area",
+        assets={"agent-annotated": str(image)},
+    )
+    command = CodexProvider().build_command(request)
+    assert command[command.index("--image") + 1] == str(image)
+    assert command[-2:] == ["--", request.prompt]
+
+    def fake_popen(command, *, stdin, **kwargs):
+        assert command[command.index("--input-format") + 1] == "stream-json"
+        message = json.loads(stdin.readline())
+        text, attachment = message["message"]["content"]
+        assert text["text"] == request.prompt
+        assert attachment["source"]["media_type"] == "image/png"
+        assert base64.b64decode(attachment["source"]["data"]) == image.read_bytes()
+        return FakeProcess([], returncode=0)
+
+    provider = ClaudeProvider(which_fn=_which_yes, popen_fn=fake_popen)
+    provider.start_run(request)
+    assert list(provider.stream_events())[-1].type == "done"
+
+
+def test_windows_cli_launchers_do_not_execute_npm_batch_files(tmp_path):
+    from arrow.providers.launch import windows_cli_prefix
+
+    codex = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    codex.parent.mkdir(parents=True)
+    codex.touch()
+    claude = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    claude.parent.mkdir(parents=True)
+    claude.write_bytes(b"MZ")
+    node = str(tmp_path / "node.exe")
+
+    def which(name):
+        return node if name == "node.exe" else None
+
+    assert windows_cli_prefix("codex", str(tmp_path / "codex.cmd"), which) == [node, str(codex)]
+    assert windows_cli_prefix("claude", str(tmp_path / "claude.cmd"), which) == [str(claude)]
+    assert windows_cli_prefix("codex", str(tmp_path / "other" / "codex.cmd"), which) == []

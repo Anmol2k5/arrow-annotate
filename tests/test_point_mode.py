@@ -225,3 +225,21 @@ def _resolved(element, status="resolved", source="windows_uia", confidence=0.9):
     r.monitor = "primary"
     r.element = element
     return r
+
+def test_ocr_target_converts_monitor_pixels_to_logical_bounds():
+    from arrow.capture.coordinate_mapper import ScreenInfo
+    from arrow.context.native_resolver import NativeContextResolver, OCRCandidate, Rect
+    from arrow.context.point_target import resolve_point_target
+
+    screen = ScreenInfo("left", (-1600, 0, 1280, 720), 1.25)
+    box = Rect(left=100, top=125, right=200, bottom=150)
+    candidate = OCRCandidate(text="Checkout", confidence=0.98, bounding_rect=box, monitor=screen.name)
+    native = NativeContextResolver(
+        uia_provider=lambda *_: None,
+        ocr_provider=lambda *_: (screen.name, [candidate]),
+    )
+    target = resolve_point_target(-1500, 110, resolver=native, screen=screen)
+    assert target.method == "ocr"
+    assert target.label == "Checkout"
+    assert target.rect == {"x": -1520, "y": 100, "width": 80, "height": 20}
+    assert resolve_point_target(-1450, 150, resolver=native, screen=screen).is_fallback

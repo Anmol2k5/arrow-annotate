@@ -1,7 +1,6 @@
 import logging
 import math
 import os
-import random
 import threading
 from typing import Optional
 
@@ -18,9 +17,7 @@ from PyQt6.QtCore import (  # type: ignore[attr-defined]
     pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush,
     QColor,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -37,7 +34,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -57,7 +54,8 @@ log = logging.getLogger("arrow.ui.notch")
 NOTCH_BG = "rgba(9, 13, 22, 247)"
 NOTCH_BORDER = "rgba(140, 174, 233, 30)"
 
-IDLE_W, IDLE_H = 80, 32
+IDLE_W, IDLE_H = 72, 6
+IDLE_STYLE = "QFrame#notchContainer { background: rgba(16, 21, 30, 133); border: none; border-radius: 3px; }"
 HOME_W, HOME_H = 340, 380
 AGENTS_W, AGENTS_H = 400, 400
 SCREENSHOTS_W, SCREENSHOTS_H = 760, 700  # history + task shelf must both fit
@@ -108,92 +106,6 @@ TAB_STYLE = """
         background: rgba(255,255,255,6);
     }
 """
-
-
-# ---------------------------------------------------------------------------
-# Glowing triangle logo  (idle state)
-# ---------------------------------------------------------------------------
-class GlowingTriangleLogo(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(22, 22)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        cx, cy = self.width() / 2, self.height() / 2
-        r = 10
-        angle = 0.0
-        pts = []
-        for _ in range(3):
-            pts.append(QPointF(cx + r * math.cos(angle), cy + r * math.sin(angle)))
-            angle += 2 * math.pi / 3
-
-        path = QPainterPath()
-        path.moveTo(pts[0])
-        path.lineTo(pts[1])
-        path.lineTo(pts[2])
-        path.closeSubpath()
-
-        grad = QLinearGradient(pts[0], pts[1])
-        grad.setColorAt(0.0, QColor("#7DD3FC"))
-        grad.setColorAt(0.5, QColor("#3B82F6"))
-        grad.setColorAt(1.0, QColor("#6366F1"))
-
-        painter.setBrush(QBrush(grad))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawPath(path)
-
-
-# ---------------------------------------------------------------------------
-# MiniWaveformWidget  – 5-bar jitter visualiser
-# ---------------------------------------------------------------------------
-class MiniWaveformWidget(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._bars = [0.2, 0.5, 0.8, 0.5, 0.3]
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._jitter)
-        self.setFixedSize(44, 22)
-        # Timer starts stopped — only runs when visible/recording
-        self._active = False
-
-    def start(self):
-        if not self._active:
-            self._active = True
-            self._timer.start(55)
-
-    def stop(self):
-        if self._active:
-            self._active = False
-            self._timer.stop()
-
-    def _jitter(self):
-        for i in range(5):
-            self._bars[i] = max(0.08, min(1.0, self._bars[i] + random.uniform(-0.18, 0.18)))
-        self.update()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        bw, sp, n = 4, 3, 5
-        tw = n * bw + (n - 1) * sp
-        sx = (self.width() - tw) / 2.0
-
-        for i, h in enumerate(self._bars):
-            bh = h * self.height()
-            x = sx + i * (bw + sp)
-            y = self.height() - bh
-
-            grad = QLinearGradient(x, y, x + bw, y + bh)
-            grad.setColorAt(0.0, QColor("#7DD3FC"))
-            grad.setColorAt(1.0, QColor("#3B82F6"))
-
-            painter.setBrush(QBrush(grad))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(QRectF(x, y, bw, bh), 2, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -315,12 +227,18 @@ def format_change_request(cr: dict) -> str:
     if cr.get("raw_user_request"):
         lines.append(f"**Instruction:** {cr['raw_user_request']}")
 
-    src_label = _anchor_label(cr.get("source") or {})
-    dst_label = _anchor_label(cr.get("destination") or {})
-    if src_label:
-        lines.append(f"**Source:** {src_label}")
-    if dst_label:
-        lines.append(f"**Destination:** {dst_label}")
+    for title, key in (("Source", "source"), ("Destination", "destination")):
+        anchor = cr.get(key) or {}
+        label = _anchor_label(anchor)
+        if label:
+            lines.append(f"**{title}:** {label}")
+        selector = (anchor.get("element") or {}).get("selector") or anchor.get("selector")
+        if selector:
+            lines.append(f"- Selector: `{selector}`")
+        geometry = anchor.get("geometry") or {}
+        if all(key in geometry for key in ("x", "y", "width", "height")):
+            x, y, width, height = (geometry[key] for key in ("x", "y", "width", "height"))
+            lines.append(f"- Desktop bounds (logical pixels): x={x}, y={y}, width={width}, height={height}")
     if cr.get("move_relationship"):
         lines.append(f"**Move relationship:** {cr['move_relationship']}")
     if cr.get("confidence") is not None:
@@ -385,6 +303,9 @@ class ScreenshotThumbnail(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+        if self._change_request:
+            self._build_provider_row(layout)
 
         img_container = QWidget()
         img_container.setFixedSize(320, 160)
@@ -481,6 +402,7 @@ class ScreenshotThumbnail(QFrame):
                 painter = QPainter(rounded)
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
                 path = QPainterPath()
+                path.setFillRule(Qt.FillRule.WindingFill)
                 path.addRoundedRect(QRectF(0, 0, 320, 160), 12, 12)
                 path.addRect(QRectF(0, 12, 320, 148))
                 painter.setClipPath(path)
@@ -491,6 +413,19 @@ class ScreenshotThumbnail(QFrame):
                 self._preview = pix
         except Exception:
             pass
+
+    def _build_provider_row(self, layout):
+        # Keep actions at the top of each card, above the scroll fold.
+        providers_row = QHBoxLayout()
+        providers_row.setSpacing(6)
+        for name in ("Codex", "Claude Code"):
+            btn = self._action_button(f"▶ {name}", lambda _=False, n=name: self._send_to_provider(n))
+            btn.setEnabled(self._provider_available(name))
+            if not btn.isEnabled():
+                btn.setToolTip(f"{name} CLI unavailable on PATH")
+            self._provider_buttons[name] = btn
+            providers_row.addWidget(btn)
+        layout.addLayout(providers_row)
 
     def _build_intent_panel(self):
         """Compact card section showing the compiled change request."""
@@ -538,21 +473,8 @@ class ScreenshotThumbnail(QFrame):
         copy_btn = self._action_button("📋 Copy", self._copy_request)
         btn_row.addWidget(copy_btn)
 
-        self._provider_buttons = {}
         btn_row.addStretch()
         v.addLayout(btn_row)
-
-        # Provider actions have their own row so narrow cards never clip them.
-        providers_row = QHBoxLayout()
-        providers_row.setSpacing(6)
-        for name in ("Codex", "Claude Code"):
-            btn = self._action_button(f"▶ {name}", lambda _=False, n=name: self._send_to_provider(n))
-            btn.setEnabled(self._provider_available(name))
-            if not btn.isEnabled():
-                btn.setToolTip(f"{name} CLI not found on PATH")
-            self._provider_buttons[name] = btn
-            providers_row.addWidget(btn)
-        v.addLayout(providers_row)
 
         # Refreshable info section (summary / source→destination / likely file).
         self._info_widget = QWidget()
@@ -696,7 +618,7 @@ class ScreenshotThumbnail(QFrame):
             QMessageBox.warning(self, "Send", str(e))
             return
         if not provider.detect():
-            QMessageBox.warning(self, name, f"{name} CLI was not found on PATH.")
+            QMessageBox.warning(self, name, f"{name} CLI is unavailable. Install it and restart Arrow.")
             return
 
         self._set_sending(True, name)
@@ -714,6 +636,7 @@ class ScreenshotThumbnail(QFrame):
         box = QMessageBox(self)
         box.setWindowTitle(f"{name} run finished")
         box.setIcon(QMessageBox.Icon.Information if final.type == "done" else QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(f"{final.message or final.type}\n\nCapture: {request.capture_id}")
         box.exec()
 
@@ -841,11 +764,12 @@ class ScreenshotsView(QWidget):
             "letter-spacing: 1px; background: transparent;"
         )
         top.addWidget(wordmark)
-        top.addStretch()
 
         self._repo_lbl = QLabel("")
+        self._repo_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._repo_lbl.setMaximumWidth(150)
         self._repo_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent; border: none;")
-        top.addWidget(self._repo_lbl)
+        top.addWidget(self._repo_lbl, 1)
 
         repo_btn = QPushButton("📁")
         repo_btn.setFixedSize(36, 36)
@@ -876,6 +800,14 @@ class ScreenshotsView(QWidget):
         """)
         doc_btn.clicked.connect(self._show_help)
         top.addWidget(doc_btn)
+
+        settings_btn = QPushButton("⚙")
+        settings_btn.setFixedSize(36, 36)
+        settings_btn.setToolTip("Dictation settings")
+        settings_btn.setAccessibleName("Dictation settings")
+        settings_btn.setStyleSheet(doc_btn.styleSheet())
+        settings_btn.clicked.connect(self._open_dictation_settings)
+        top.addWidget(settings_btn)
 
         layout.addLayout(top)
 
@@ -967,7 +899,10 @@ class ScreenshotsView(QWidget):
         self._scroll.setStyleSheet("""
             QScrollArea { background: transparent; border: none; }
             QScrollBar:horizontal { height: 6px; background: transparent; }
-            QScrollBar::handle:horizontal { background: rgba(255,255,255,20); border-radius: 3px; }
+            QScrollBar:vertical { width: 6px; background: transparent; }
+            QScrollBar::handle { background: rgba(255,255,255,36); border-radius: 3px; min-height: 24px; }
+            QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+            QScrollBar::add-page, QScrollBar::sub-page, QScrollArea::corner { background: transparent; }
         """)
 
         self._container = QWidget()
@@ -982,6 +917,11 @@ class ScreenshotsView(QWidget):
 
         self._refresh_repo_label()
 
+    def _open_dictation_settings(self):
+        open_settings = getattr(self.window(), "on_dictation_settings", None)
+        if open_settings:
+            open_settings()
+
     def _show_help(self):
         QMessageBox.information(
             self,
@@ -994,7 +934,8 @@ class ScreenshotsView(QWidget):
             "5. Review the screenshot, edit/copy the instruction, "
             "or send it to an installed coding agent.\n\n"
             "Voice starts with capture when enabled. "
-            "No speech is required for a screenshot.",
+            "No speech is required for a screenshot.\n\n"
+            "Use Dictation settings (⚙) to download a local model and enable Left Ctrl push-to-talk.",
         )
 
     def _select_repository(self):
@@ -1021,7 +962,8 @@ class ScreenshotsView(QWidget):
         repo = get_project_dir()
         if repo:
             name = os.path.basename(repo.rstrip("\\/")) or repo
-            self._repo_lbl.setText(f"📁 {name}")
+            label = self._repo_lbl
+            label.setText(label.fontMetrics().elidedText(f"📁 {name}", Qt.TextElideMode.ElideRight, 150))
             self._repo_lbl.setToolTip(repo)
         else:
             self._repo_lbl.setText("")
@@ -1137,7 +1079,7 @@ class DynamicNotch(QWidget):
         super().__init__()
         self._server = server
         self._state = "idle"
-        self._border_radius = 16.0
+        self._border_radius = 3
         self._docked = False
         self._anim_progress = 0.0
         self._expanded_size = (SCREENSHOTS_W, SCREENSHOTS_H)
@@ -1164,30 +1106,33 @@ class DynamicNotch(QWidget):
     def set_anim_progress(self, v):
         # Avoid a costly Qt style-sheet re-polish on every animation frame.
         self._anim_progress = max(0.0, min(1.0, float(v)))
-        br = int(16 + 4 * self._anim_progress)
+        br = int(16 + 4 * self._anim_progress) if self._anim_progress > 0 else 3
         if br != self._border_radius:
             self._border_radius = br
+            expanded = br != 3
+            margin = 4 if expanded else 0
+            self._main_layout.setContentsMargins(margin, margin, margin, margin)
+            self.graphicsEffect().setEnabled(expanded)
             self._container.setStyleSheet(f"""
                 #notchContainer {{
                     background: {NOTCH_BG};
                     border: 1px solid {NOTCH_BORDER};
                     border-radius: {br}px;
                 }}
-            """)
+            """ if expanded else IDLE_STYLE)
 
-        # Don't show the large card layout in an 80px-wide window. Reveal
+        # Keep the content hidden until the expanding shell can fit it. Reveal
         # it once the expanding shell is wide enough, then fade it in.
         reveal = self._anim_progress
         if reveal >= 0.65:
             if self._expanded_w.isHidden():
-                self._idle_w.hide()
                 self._expanded_w.show()
+            self._expanded_opacity.setEnabled(reveal < 0.95)
             self._expanded_opacity.setOpacity(
                 min(1.0, (reveal - 0.65) / 0.30)
             )
         elif not self._expanded_w.isHidden():
             self._expanded_w.hide()
-            self._idle_w.show()
 
     anim_progress = pyqtProperty(float, get_anim_progress, set_anim_progress)
 
@@ -1209,6 +1154,7 @@ class DynamicNotch(QWidget):
         shadow.setBlurRadius(35)
         shadow.setOffset(0, 16)
         shadow.setColor(QColor(0, 0, 0, 150))
+        shadow.setEnabled(False)
         self.setGraphicsEffect(shadow)
 
     # ------------------------------------------------------------------
@@ -1216,61 +1162,32 @@ class DynamicNotch(QWidget):
     # ------------------------------------------------------------------
     def _build_ui(self):
         self._main_layout = QVBoxLayout(self)
-        # The idle window is only 80×32; large margins made Qt fight the
-        # geometry animation. The screenshots view provides its own padding.
-        self._main_layout.setContentsMargins(4, 4, 4, 4)
+        self._main_layout.setContentsMargins(0, 0, 0, 0)
         self._main_layout.setSpacing(0)
 
         self._container = QFrame()
         self._container.setObjectName("notchContainer")
-        self._container.setStyleSheet(f"""
-            #notchContainer {{
-                background: {NOTCH_BG};
-                border: 1px solid {NOTCH_BORDER};
-                border-radius: 16px;
-            }}
-        """)
+        self._container.setStyleSheet(IDLE_STYLE)
         cl = QVBoxLayout(self._container)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
 
-        # ---- Idle widget (logo ↔ waveform stacked) ----
-        self._idle_w = QWidget()
-        idle_l = QHBoxLayout(self._idle_w)
-        idle_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        idle_l.setContentsMargins(0, 0, 0, 0)
-
-        self._idle_stack = QStackedWidget()
-        self._idle_stack.setFixedSize(44, 22)
-
-        self._logo = GlowingTriangleLogo()
-        logo_container = QWidget()
-        logo_layout = QHBoxLayout(logo_container)
-        logo_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo_layout.setContentsMargins(0, 0, 0, 0)
-        logo_layout.addWidget(self._logo)
-
-        self._waveform = MiniWaveformWidget()
-        self._idle_stack.addWidget(logo_container)   # index 0 = logo
-        self._idle_stack.addWidget(self._waveform)    # index 1 = waveform
-        self._idle_stack.setCurrentIndex(0)
-
-        idle_l.addWidget(self._idle_stack)
-        cl.addWidget(self._idle_w)
-
         # ---- Expanded widget with tabs ----
         self._expanded_w = QWidget()
+        self._expanded_w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         expanded_layout = QVBoxLayout(self._expanded_w)
         expanded_layout.setContentsMargins(0, 0, 0, 0)
         expanded_layout.setSpacing(0)
 
         self._screens_view = ScreenshotsView()
-        expanded_layout.addWidget(self._screens_view, 1)
+        self._screens_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        expanded_layout.addWidget(self._screens_view, 2)
 
         # Task shelf: multi-capture view over the active TaskBundle. Hosted
         # here, implemented in arrow.ui.task_shelf so it stays testable.
         self.task_shelf = TaskShelf(TaskRepository())
-        expanded_layout.addWidget(self.task_shelf, 1)
+        self.task_shelf.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        expanded_layout.addWidget(self.task_shelf)
 
         self._expanded_opacity = QGraphicsOpacityEffect(self._expanded_w)
         self._expanded_opacity.setOpacity(0.0)
@@ -1279,7 +1196,7 @@ class DynamicNotch(QWidget):
         cl.addWidget(self._expanded_w, 1)
 
         # ---- Status line (set via set_status/update_status) ----
-        self._status_label = QLabel("", self._container)
+        self._status_label = QLabel("", self._expanded_w)
         self._status_label.setObjectName("notchStatus")
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._status_label.setWordWrap(True)
@@ -1288,7 +1205,7 @@ class DynamicNotch(QWidget):
             "padding: 7px 12px; background: #101B2D; border-radius: 9px; }"
         )
         self._status_label.hide()
-        cl.addWidget(self._status_label)
+        expanded_layout.addWidget(self._status_label)
 
         self._main_layout.addWidget(self._container)
 
@@ -1296,13 +1213,8 @@ class DynamicNotch(QWidget):
     # Positioning helpers
     # ------------------------------------------------------------------
     def _position_idle(self):
-        screen = QApplication.primaryScreen()
-        if screen:
-            ag = screen.availableGeometry()
-            x = ag.center().x() - IDLE_W // 2
-            y = TOP_OFFSET
-            self._idle_rect = QRect(x, y, IDLE_W, IDLE_H)
-            self.setGeometry(self._idle_rect)
+        self._position_idle_rect()
+        self.setGeometry(self._idle_rect)
 
     def _calc_expanded_rect(self):
         screen = QApplication.primaryScreen()
@@ -1342,10 +1254,9 @@ class DynamicNotch(QWidget):
         """Recalculate the idle rect without moving the window."""
         screen = QApplication.primaryScreen()
         if screen:
-            ag = screen.availableGeometry()
-            x = ag.center().x() - IDLE_W // 2
-            y = TOP_OFFSET
-            self._idle_rect = QRect(x, y, IDLE_W, IDLE_H)
+            geometry = screen.geometry()
+            x = geometry.x() + (geometry.width() - IDLE_W) // 2
+            self._idle_rect = QRect(x, geometry.y(), IDLE_W, IDLE_H)
 
     def _animate_to(self, target_rect, target_progress):
         # Stop and clean up any running animation group
@@ -1405,14 +1316,8 @@ class DynamicNotch(QWidget):
     # Public API
     # ------------------------------------------------------------------
     def set_recording(self, recording: bool):
-        """Toggle idle pill between logo (default) and waveform (recording)."""
         self._is_recording = recording
-        if recording:
-            self._idle_stack.setCurrentIndex(1)  # waveform
-            self._waveform.start()
-        else:
-            self._idle_stack.setCurrentIndex(0)  # logo
-            self._waveform.stop()
+        self.set_status(self._status_text)
 
     def refresh_screenshots(self):
         """Reload screenshots from CaptureStore into the ScreenshotsView."""
@@ -1439,8 +1344,9 @@ class DynamicNotch(QWidget):
         """Show a transient status line in the notch (empty text hides it)."""
         text = "" if text is None else str(text)
         self._status_text = text
-        self._status_label.setText(text)
-        lowered = text.lower()
+        display_text = text or ("Listening…" if self._is_recording else "")
+        self._status_label.setText(display_text)
+        lowered = display_text.lower()
         if "fail" in lowered or "error" in lowered or "unavailable" in lowered:
             foreground, background = "#FFB6BA", "#331C29"
         elif "offline" in lowered:
@@ -1454,7 +1360,7 @@ class DynamicNotch(QWidget):
             f"font-weight: 600; padding: 7px 12px; "
             f"background: {background}; border-radius: 9px; }}"
         )
-        self._status_label.setVisible(bool(text))
+        self._status_label.setVisible(bool(display_text))
 
     def update_status(self, text):
         self.set_status(text)

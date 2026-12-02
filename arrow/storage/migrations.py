@@ -156,11 +156,29 @@ CREATE INDEX IF NOT EXISTS idx_task_captures_capture ON task_captures(capture_id
 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
 """
 
+# Migration 4 — make desktop captures saved before this release visible to MCP.
+_MIGRATION_4 = """
+INSERT INTO change_requests (capture_id, created_at, updated_at, project_id, status, data)
+SELECT s.capture_id, s.created_at, s.updated_at, s.project_id, 'ready',
+       CASE WHEN json_valid(legacy.request) THEN
+           CASE WHEN json_type(legacy.request) = 'object' THEN legacy.request ELSE '{}' END
+       ELSE '{}' END
+FROM sessions s
+JOIN (
+    SELECT capture_id,
+           CASE WHEN json_valid(data) THEN json_extract(data, '$.change_request') END AS request
+    FROM contexts
+) legacy ON legacy.capture_id = s.capture_id
+WHERE TRUE
+ON CONFLICT(capture_id) DO NOTHING;
+"""
+
 # Ordered list of (version, sql). Version equals the target user_version.
 MIGRATIONS: list[tuple[int, str]] = [
     (1, _MIGRATION_1),
     (2, _MIGRATION_2),
     (3, _MIGRATION_3),
+    (4, _MIGRATION_4),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

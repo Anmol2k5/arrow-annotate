@@ -72,3 +72,28 @@ def test_hover_exit_uses_grace_period():
         assert 80 <= notch._hover_exit_timer.interval() <= 200
     finally:
         notch.close()
+
+
+def test_collapsed_pill_has_exact_size_and_paint_with_hidden_status():
+    notch = _notch()
+    try:
+        screen = notch.screen().geometry()
+        assert notch.geometry().getRect() == (screen.x() + (screen.width() - 72) // 2, screen.y(), 72, 6)
+        notch.set_status("Capture failed")
+        notch.set_recording(True)
+        assert not notch._status_label.isVisibleTo(notch)
+        image = notch.grab().toImage()
+        scale = image.devicePixelRatio()
+        center = image.pixelColor(round(36 * scale), round(3 * scale))
+        assert center.alpha() == 133
+        assert image.pixelColor(0, 0).alpha() < center.alpha()
+
+        notch.expand()
+        notch._anim_group.setCurrentTime(ANIM_MS)
+        assert not notch._expanded_w.isHidden()
+        notch.collapse()
+        notch._anim_group.setCurrentTime(ANIM_MS)
+        assert (notch.width(), notch.height()) == (72, 6)
+        assert notch._expanded_w.isHidden()
+    finally:
+        notch.close()

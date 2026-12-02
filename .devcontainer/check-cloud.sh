@@ -12,8 +12,8 @@ python -m compileall -q arrow tests
 echo "[Arrow] Ruff"
 python -m ruff check .
 
-echo "[Arrow] Mypy (project configuration may suppress some package errors)"
-python -m mypy arrow
+echo "[Arrow] Mypy (Windows target)"
+python -m mypy --platform win32 arrow
 
 echo "[Arrow] Browser extension checks"
 node scripts/verify-extension.mjs
@@ -23,6 +23,6 @@ node scripts/verify-docs.mjs
 node scripts/verify-ci.mjs
 
 echo "[Arrow] Limited platform-neutral Python tests"
-python -m pytest -q tests/test_config.py tests/test_intent_compiler.py
+python -m pytest -q tests/test_config.py tests/test_intent_compiler.py tests/test_dictation.py tests/test_providers.py
 
 echo "[Arrow] Cloud checks complete. The Windows GUI was NOT validated here."

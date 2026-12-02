@@ -100,7 +100,15 @@ function makeEnv({ token = "secret-token", wsUrl = "", injected = true, injectFa
         },
       },
     },
+    windows: {
+      async getLastFocused() {
+        return { id: 1, focused: true };
+      },
+    },
     tabs: {
+      async getZoom() {
+        return 1;
+      },
       async query() {
         return [{ id: 1 }];
       },

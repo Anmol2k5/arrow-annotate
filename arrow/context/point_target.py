@@ -19,6 +19,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+from arrow.capture.coordinate_mapper import ScreenInfo
+
 log = logging.getLogger("arrow.context.point_target")
 
 # Half-extent of the fallback crop around an unresolved click.
@@ -133,6 +135,7 @@ def resolve_point_target(
     y: int,
     desktop_bounds: Optional[dict] = None,
     resolver: Any = None,
+    screen: Optional[ScreenInfo] = None,
 ) -> PointTarget:
     """Resolve a click into a target rectangle plus honest provenance.
 
@@ -146,14 +149,25 @@ def resolve_point_target(
 
         resolver = NativeContextResolver()
 
+    px, py = point
+    if screen is not None:
+        px = screen.x + round((x - screen.x) * screen.scale)
+        py = screen.y + round((y - screen.y) * screen.scale)
+
     try:
-        result = resolver.resolve_point(*point)
+        result = resolver.resolve_point(px, py)
         status = getattr(result, "status", "unresolved")
         source = getattr(result, "source", "none")
         confidence = float(getattr(result, "confidence", 0.0) or 0.0)
         evidence = list(getattr(result, "evidence", []) or [])
         monitor = getattr(result, "monitor", None)
         element = getattr(result, "element", None)
+        candidates = getattr(result, "ocr_candidates", ()) or ()
+        if source == "ocr" and candidates and confidence >= 0.5:
+            candidate = candidates[0]
+            ox, oy = (px - screen.x, py - screen.y) if screen is not None else (px, py)
+            if candidate.bounding_rect.contains(ox, oy):
+                element = candidate
     except Exception as e:
         log.warning("point resolution failed at %s: %s", point, e)
         result = None
@@ -165,8 +179,15 @@ def resolve_point_target(
         element_dict = element.model_dump() if hasattr(element, "model_dump") else element
 
     rect = _rect_from_element(element) if element is not None else None
-    # Only trust an identified rectangle when the resolver actually succeeded.
-    if rect is not None and status in ("resolved", "low_confidence") and source != "none":
+    if rect is not None and screen is not None:
+        local = source == "ocr"
+        x0, y0 = (0, 0) if local else (screen.x, screen.y)
+        left = round((rect["x"] - x0) / screen.scale) + screen.x
+        top = round((rect["y"] - y0) / screen.scale) + screen.y
+        right = round((rect["x"] + rect["width"] - x0) / screen.scale) + screen.x
+        bottom = round((rect["y"] + rect["height"] - y0) / screen.scale) + screen.y
+        rect = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+    if rect is not None and status in ("resolved", "low_confidence", "ocr") and source != "none":
         clipped = clip_rect(rect, desktop_bounds)
         if clipped["width"] > 0 and clipped["height"] > 0:
             return PointTarget(
@@ -175,7 +196,7 @@ def resolve_point_target(
                 rect=clipped,
                 method=source,
                 confidence=confidence,
-                label=_label_for(element),
+                label=getattr(element, "text", "") or _label_for(element),
                 evidence=evidence,
                 monitor=monitor,
                 element=element_dict,

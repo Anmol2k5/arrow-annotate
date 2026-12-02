@@ -25,13 +25,18 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 from abc import ABC, abstractmethod
+from collections import deque
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Callable, Iterator, Optional
 
 from pydantic import BaseModel, Field
+
+from arrow.providers.launch import windows_cli_prefix
 
 log = logging.getLogger("arrow.providers")
 
@@ -83,6 +88,14 @@ class RunRequest(BaseModel):
     repository_path: str
     prompt: str
     assets: dict = Field(default_factory=dict)
+
+
+def screenshot_attachment(request: RunRequest) -> Optional[str]:
+    for asset in ("agent-annotated", "annotated", "screenshot"):
+        path = request.assets.get(asset)
+        if path and os.path.isfile(path):
+            return os.path.abspath(path)
+    return None
 
 
 class Provider(ABC):
@@ -147,18 +160,29 @@ class BaseCLIProvider(Provider):
         self._popen = popen_fn or subprocess.Popen
         self._process: Optional[subprocess.Popen] = None
         self._status = ProviderStatus.IDLE
+        self._launch_prefix: list[str] = []
+        self._launcher_found = False
         self._lock = threading.Lock()
 
     # -- interface -------------------------------------------------------
 
     def detect(self) -> bool:
-        found = self._which(self.cli_name) is not None
+        path = self._which(self.cli_name)
+        self._launcher_found = path is not None
+        self._launch_prefix = [path] if path else []
+        if path and os.name == "nt":
+            self._launch_prefix = windows_cli_prefix(self.cli_name, path, self._which)
+        found = bool(self._launch_prefix)
         if not found:
             self._status = ProviderStatus.NOT_INSTALLED
         return found
 
     def validate(self, repository_path: str) -> ValidationResult:
         if not self.detect():
+            if self._launcher_found:
+                return ValidationResult(
+                    ok=False, reason=f"{self.cli_name} has no usable launcher. Install the native CLI or npm package.",
+                )
             return ValidationResult(ok=False, reason=f"{self.cli_name} not found on PATH.")
         if not repository_path or not os.path.isdir(repository_path):
             return ValidationResult(ok=False, reason="Repository path does not exist.")
@@ -168,34 +192,48 @@ class BaseCLIProvider(Provider):
     def build_command(self, request: RunRequest) -> list[str]:  # pragma: no cover - overridden
         raise NotImplementedError
 
+    def _prepare_run(self, request: RunRequest) -> tuple[list[str], Optional[str]]:
+        return self.build_command(request), None
+
     def start_run(self, request: RunRequest) -> None:
         validation = self.validate(request.repository_path)
         if not validation.ok:
             self._status = ProviderStatus.FAILED
             raise RuntimeError(validation.reason)
 
-        command = self.build_command(request)
+        command, payload = self._prepare_run(request)
+        command = [*self._launch_prefix, *command[1:]]
         # Never use shell=True; confine cwd to the repository.
         log.info("Starting %s run in %s", self.name, request.repository_path)
-        self._process = self._popen(
-            command,
-            cwd=request.repository_path,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
+        with (tempfile.TemporaryFile(mode="w+", encoding="utf-8") if payload else nullcontext()) as stream:
+            if stream is not None and payload is not None:
+                stream.write(payload)
+                stream.seek(0)
+            self._process = self._popen(
+                command,
+                cwd=request.repository_path,
+                stdin=stream if stream is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         self._status = ProviderStatus.RUNNING
 
     def stream_events(self) -> Iterator[ProviderEvent]:
         if self._process is None:
             return
         yield ProviderEvent(type="status", message="Sending context")
+        recent_output: deque[str] = deque(maxlen=5)
         stdout = self._process.stdout
         if stdout is not None:
             for line in stdout:
                 line = line.rstrip("\n")
                 if line:
+                    recent_output.append(line[-400:])
                     yield ProviderEvent(type="log", message=line)
         return_code = self._process.wait()
         if self._status == ProviderStatus.CANCELLED:
@@ -206,7 +244,9 @@ class BaseCLIProvider(Provider):
             yield ProviderEvent(type="done", message="Completed")
         else:
             self._status = ProviderStatus.FAILED
-            yield ProviderEvent(type="error", message=f"Exited with code {return_code}")
+            diagnostic = "\n".join(recent_output)
+            message = f"Exited with code {return_code}"
+            yield ProviderEvent(type="error", message=f"{message}\n{diagnostic}" if diagnostic else message)
 
     def cancel_run(self) -> None:
         with self._lock:

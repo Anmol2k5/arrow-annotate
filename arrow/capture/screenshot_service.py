@@ -1,6 +1,6 @@
 import math
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import mss
 from PIL import Image, ImageDraw, ImageFont
@@ -18,11 +18,13 @@ SCREENSHOTS_DIR = resolve_screenshots_dir()
 MAX_AGENT_EDGE = 1568
 
 
-def find_mss_monitor(sct: Any, screen: ScreenInfo) -> Dict[str, Any]:
+def find_mss_monitor(sct: Any, screen: ScreenInfo, *, strict: bool = False) -> Dict[str, Any]:
     """Finds the mss monitor dict matching ScreenInfo's layout."""
     for m in sct.monitors[1:]:
         if abs(m["left"] - screen.x) < 10 and abs(m["top"] - screen.y) < 10:
             return m
+    if strict:
+        raise RuntimeError(f"Cannot match Qt display {screen.name!r} to a screenshot monitor")
     return sct.monitors[1]
 
 
@@ -34,38 +36,56 @@ class ScreenshotService:
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path
 
-    def capture_raw(self, overlay_widget: Optional[Any] = None) -> Tuple[Image.Image, ScreenInfo, CoordinateMapper]:
-        """
-        Captures a clean raw screenshot of the active monitor without the drawing overlay.
-        Processes Qt events and waits for the OS window manager to hide the overlay.
-        """
-        mapper = CoordinateMapper.from_qt()
+    def capture_raw(
+        self, overlay_widget: Optional[Any] = None, *,
+        regions: Sequence[dict] = (), mapper: Optional[CoordinateMapper] = None,
+    ) -> Tuple[Image.Image, ScreenInfo, CoordinateMapper]:
+        """Capture the selected displays, composing cross-display captures in logical pixels."""
+        mapper = mapper or CoordinateMapper.from_qt()
+        screens = [
+            screen for screen in mapper.screens
+            if any(
+                r["x"] < screen.x + screen.w and r["x"] + max(1, r["width"]) > screen.x
+                and r["y"] < screen.y + screen.h and r["y"] + max(1, r["height"]) > screen.y
+                for r in regions
+            )
+        ]
+        if not screens:
+            from PyQt6.QtGui import QCursor
 
-        # Hide overlay before taking screenshot
+            pos = QCursor.pos()
+            screens = [mapper.find_screen(pos.x(), pos.y())]
+
         if overlay_widget is not None:
             overlay_widget.hide()
             from PyQt6.QtWidgets import QApplication
+
             QApplication.processEvents()
-            # Brief pause for OS compositor to remove transparency overlay from screen buffers
             time.sleep(0.08)
 
-        # Get virtual center of active window or cursor to find screen
-        from PyQt6.QtGui import QCursor
-        pos = QCursor.pos()
-        screen_info = mapper.find_screen(pos.x(), pos.y())
+        frames = []
+        try:
+            with mss.mss() as sct:
+                for screen in screens:
+                    monitor = find_mss_monitor(sct, screen, strict=True)
+                    pixels = sct.grab(monitor)
+                    frames.append(Image.frombytes("RGB", pixels.size, pixels.bgra, "raw", "BGRX"))
+        finally:
+            if overlay_widget is not None and getattr(overlay_widget, "_active", False):
+                overlay_widget.show()
+                overlay_widget.raise_()
 
-        with mss.mss() as sct:
-            monitor = find_mss_monitor(sct, screen_info)
-            sct_img = sct.grab(monitor)
-            # Convert mss RawImage to PIL Image
-            raw_img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+        if len(screens) == 1:
+            return frames[0], screens[0], mapper
 
-        # Restore overlay if needed
-        if overlay_widget is not None and getattr(overlay_widget, "_active", False):
-            overlay_widget.show()
-            overlay_widget.raise_()
-
-        return raw_img, screen_info, mapper
+        x, y = min(screen.x for screen in screens), min(screen.y for screen in screens)
+        right = max(screen.x + screen.w for screen in screens)
+        bottom = max(screen.y + screen.h for screen in screens)
+        canvas = Image.new("RGB", (right - x, bottom - y))
+        for screen, frame in zip(screens, frames):
+            tile = frame.resize((screen.w, screen.h), Image.Resampling.LANCZOS)
+            canvas.paste(tile, (screen.x - x, screen.y - y))
+        return canvas, ScreenInfo("Capture", (x, y, canvas.width, canvas.height), 1), mapper
 
     @staticmethod
     def downscale_for_agent(img: Image.Image, max_edge: int = MAX_AGENT_EDGE) -> Image.Image:
@@ -143,7 +163,7 @@ class ScreenshotService:
                     geom.get("width", 0.0), geom.get("height", 0.0)
                 )
                 rx1, ry1 = rect["x"], rect["y"]
-                rx2, ry2 = rx1 + rect["width"], ry1 + rect["height"]
+                rx2, ry2 = rect["x"] + rect["width"], rect["y"] + rect["height"]
                 
                 # Translucent fill + solid outline
                 fill_color = role_color + (40,)  # 15% opacity
@@ -156,7 +176,7 @@ class ScreenshotService:
                     geom.get("width", 0.0), geom.get("height", 0.0)
                 )
                 rx1, ry1 = rect["x"], rect["y"]
-                rx2, ry2 = rx1 + rect["width"], ry1 + rect["height"]
+                rx2, ry2 = rect["x"] + rect["width"], rect["y"] + rect["height"]
                 border_color = role_color + (255,)
                 draw_static.rectangle([rx1, ry1, rx2, ry2], outline=border_color, width=4)
 
@@ -230,12 +250,18 @@ class ScreenshotService:
         return final_img.convert("RGB")
 
     def generate_crops(
-        self, raw_img: Image.Image, annotations: List[Annotation], mapper: CoordinateMapper
+        self, raw_img: Image.Image, annotations: List[Annotation], mapper: CoordinateMapper,
+        screen_info: Optional[ScreenInfo] = None,
     ) -> Tuple[Optional[Image.Image], Optional[Image.Image], Image.Image]:
         """
         Generates tight source-crop, destination-crop, and a padded context-crop.
         Ensures crops are safely bounded inside the screenshot space.
         """
+        if screen_info is not None:
+            mapper = CoordinateMapper([screen_info])
+        elif len(mapper.screens) != 1:
+            raise ValueError("The captured display is required to crop a multi-display screenshot")
+
         source_ann = next((a for a in annotations if a.role == "source"), None)
         dest_ann = next((a for a in annotations if a.role == "destination"), None)
 
@@ -257,11 +283,11 @@ class ScreenshotService:
                 x -= 75.0
                 y -= 75.0
 
-            screen, rect = mapper.virtual_rect_to_physical_rect(x, y, w, h)
+            _, rect = mapper.virtual_rect_to_physical_rect(x, y, w, h)
             rx1 = max(0, rect["x"])
             ry1 = max(0, rect["y"])
-            rx2 = min(raw_img.width, rx1 + rect["width"])
-            ry2 = min(raw_img.height, ry1 + rect["height"])
+            rx2 = min(raw_img.width, rect["x"] + rect["width"])
+            ry2 = min(raw_img.height, rect["y"] + rect["height"])
 
             if rx2 > rx1 and ry2 > ry1:
                 return raw_img.crop((rx1, ry1, rx2, ry2))

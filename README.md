@@ -162,7 +162,7 @@ Arrow has no arbitrary-command path: action payloads carrying `command`,
 ## Building a Windows executable
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m pip install "pyinstaller>=6,<7"
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean arrow.spec
 ```
 
@@ -215,3 +215,28 @@ You can develop in a Linux Codespace using the checked-in `.devcontainer/` setup
 [Create a Codespace on the prelaunch branch](https://codespaces.new/Anmol2k5/arrow-annotate/tree/fix/arrow-annotate-prelaunch)
 
 See [cloud setup and limitations](docs/cloud-development.md). The interactive PyQt6 Windows desktop app cannot run inside this Linux Codespace; run its GUI manually on Windows.
+
+## Offline dictation on Windows
+
+Open the notch and click **Dictation settings** (⚙). Choose **Whisper Base**
+for speed or **Whisper Small** for accuracy. Click **Download model**, then
+enable **Left Ctrl push-to-talk**. Model setup needs internet once per model.
+Recognition runs locally on the CPU after the download and needs no API key
+or Codex, ChatGPT, or Claude quota.
+
+Choose **Automatic**, **English**, or **Hindi** and select a microphone. Use
+**Test microphone** to check input. In an editable field, hold **Left Ctrl**
+until **Listening** appears, speak, and release. **Esc** cancels. Quick Ctrl
+taps and Ctrl shortcuts retain their normal behavior. Automatic uses Whisper’s
+language detection. English, Hindi, and mixed Hinglish quality depend on the
+model and audio.
+
+Arrow inserts only into the original editable field when Windows can confirm
+its identity. If focus changes, the field is protected, or insertion is
+unsupported or unconfirmed, the transcript panel lets you copy or clear the
+text. Audio and transcripts are kept in memory by default. Downloaded models
+are stored under `ARROW_HOME/dictation/models`.
+
+Dictation is independent of the annotation voice feature, which can use Google
+speech recognition when enabled. Set `ARROW_VOICE_TRANSCRIPTION=off` to turn
+off online annotation voice input while keeping offline dictation available.

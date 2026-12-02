@@ -4,19 +4,20 @@ if (!globalThis.__arrowContentLoaded) {
   globalThis.__arrowContentLoaded = true;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === "inspect") {
-      const result = inspectElement(msg.x, msg.y);
+      const result = inspectElement(msg.x, msg.y, msg.zoom);
       sendResponse(result);
       return true;
     }
   });
 }
 
-function inspectElement(x, y) {
-  const borderX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
-  const borderY = Math.max(0, window.outerHeight - window.innerHeight - borderX);
-  
-  const vx = Math.round(x - window.screenX - borderX);
-  const vy = Math.round(y - window.screenY - borderY);
+function inspectElement(x, y, pageZoom) {
+  const zoom = Number.isFinite(pageZoom) && pageZoom > 0 ? pageZoom : 1;
+  // Desktop coordinates are logical screen units. The viewport uses page CSS pixels.
+  const borderX = Math.max(0, (window.outerWidth - window.innerWidth * zoom) / 2);
+  const borderY = Math.max(0, window.outerHeight - window.innerHeight * zoom - borderX);
+  const vx = (x - window.screenX - borderX) / zoom;
+  const vy = (y - window.screenY - borderY) / zoom;
 
   const el = document.elementFromPoint(vx, vy);
   if (!el) return { error: `No element found at viewport (${vx}, ${vy}) screen (${x}, ${y})` };
@@ -82,6 +83,7 @@ function inspectElement(x, y) {
       y: Math.round(rect.y),
       width: Math.round(rect.width),
       height: Math.round(rect.height),
+      coordinate_space: "viewport_css_pixels",
     },
     computedStyles,
     reactComponents,
