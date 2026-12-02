@@ -40,11 +40,26 @@ jobs:
       - name: Browser extension checks
         run: node scripts/verify-extension.mjs
 
-      - name: Build and check the Windows executable
+      - name: Build the Windows executable
         run: |
-          python -m PyInstaller --noconfirm --clean arrow.spec
+          python -m PyInstaller --noconfirm --clean arrow.spec *> package.log
+          if ($LASTEXITCODE -ne 0) {
+              $detail = (Get-Content package.log -Tail 16) -join ' | '
+              Write-Output "::error title=PyInstaller build failed::$detail"
+              exit 1
+          }
+
+      - name: Smoke-test the packaged EXE
+        run: |
+          $env:ARROW_RUNTIME_CHECK_LOG = Join-Path $PWD "runtime-check.log"
           $smoke = Start-Process -FilePath "dist/ArrowAnnotate/ArrowAnnotate.exe" -ArgumentList "--check-runtime" -Wait -PassThru
-          if ($smoke.ExitCode -ne 0) { exit $smoke.ExitCode }
+          if ($smoke.ExitCode -ne 0) {
+              $detail = if (Test-Path $env:ARROW_RUNTIME_CHECK_LOG) {
+                  (Get-Content $env:ARROW_RUNTIME_CHECK_LOG) -join ' | '
+              } else { "The executable exited before recording its runtime checks." }
+              Write-Output "::error title=Windows runtime check failed::Exit $($smoke.ExitCode). $detail"
+              exit 1
+          }
 
       - name: Upload the Windows folder build
         uses: actions/upload-artifact@v4
