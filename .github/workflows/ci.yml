@@ -61,6 +61,47 @@ jobs:
               exit 1
           }
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Package Windows Setup
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          ./scripts/package-windows.ps1 -Version "${version}-ci.$env:GITHUB_RUN_NUMBER"
+
+      - name: Install Setup and smoke-test the installed app
+        timeout-minutes: 5
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "arrow-install"
+          $installLog = Join-Path $env:RUNNER_TEMP "arrow-install.log"
+          $setup = Start-Process -FilePath "dist/installer/ArrowAnnotate-Setup.exe" -Wait -PassThru `
+            -ArgumentList "--silent", "--installto", "`"$root`"", "--log", "`"$installLog`""
+          if ($setup.ExitCode -ne 0) {
+              $detail = if (Test-Path $installLog) { (Get-Content $installLog -Tail 12) -join ' | ' }
+              Write-Output "::error title=Windows Setup failed::Exit $($setup.ExitCode). $detail"
+              exit 1
+          }
+
+          $env:ARROW_HOME = Join-Path $env:RUNNER_TEMP "installed-arrow-data"
+          $env:ARROW_RUNTIME_CHECK_LOG = Join-Path $env:RUNNER_TEMP "installed-arrow-runtime.log"
+          $installedExe = Join-Path $root "current/ArrowAnnotate.exe"
+          $smoke = Start-Process -FilePath $installedExe -ArgumentList "--check-runtime" -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) {
+              $detail = if (Test-Path $env:ARROW_RUNTIME_CHECK_LOG) {
+                  (Get-Content $env:ARROW_RUNTIME_CHECK_LOG) -join ' | '
+              } else { "The executable exited before recording its runtime checks." }
+              Write-Output "::error title=Installed runtime check failed::Exit $($smoke.ExitCode). $detail"
+              exit 1
+          }
+
+      - name: Upload ArrowAnnotate-Setup.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArrowAnnotate-Setup-win-x64
+          path: dist/installer/ArrowAnnotate-Setup.exe
+          if-no-files-found: error
+
       - name: Upload the Windows folder build
         uses: actions/upload-artifact@v4
         with:

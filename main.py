@@ -11,6 +11,11 @@ if platform.system() != "Windows":
     sys.exit(1)
 
 if __name__ == "__main__":
+    # Velopack invokes these hooks before starting the interactive app.
+    if len(sys.argv) > 1 and sys.argv[1] in {
+        "--veloapp-install", "--veloapp-updated", "--veloapp-obsolete", "--veloapp-uninstall",
+    }:
+        sys.exit(0)
     if sys.argv[1:] == ["--check-runtime"]:
         from pathlib import Path
 

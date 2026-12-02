@@ -22,6 +22,27 @@ microphone device nor a Whisper model download. Windows systems need the current
 The bundle contains ONNX Runtime's native libraries and uses the Windows
 redistributable to avoid a collision with the older runtime bundled by Qt.
 
+## Setup installer
+
+Windows CI wraps the verified app folder with Velopack and uploads
+`ArrowAnnotate-Setup-win-x64`. Extract the artifact ZIP and run
+`ArrowAnnotate-Setup.exe`. Setup installs the app for your Windows account,
+creates desktop and Start Menu shortcuts, and checks for the Microsoft Visual
+C++ runtime. Arrow opens a first-run prompt that links to Dictation settings.
+
+To build Setup locally, install the .NET 8 SDK for the packaging tool, then
+run the following after the PyInstaller build. The installer handles the
+application dependencies for the person installing Arrow.
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The output is `dist/installer/ArrowAnnotate-Setup.exe`. The installer keeps
+Arrow's captures, settings, and models outside its installation folder.
+Windows CI silently installs Setup and runs the packaged inference smoke
+check from the installed folder before uploading it.
+
 ## What the spec does, and why
 
 - **One-folder, not one-file.** A single-file build unpacks to a temp
@@ -87,5 +108,5 @@ an agent cannot draw a pointer or request an action at all. See
 
 - **No code signing.** SmartScreen will warn on first run.
 - **No icon.** Windows shows the default application icon.
-- **Not tested on a second machine.** The build was produced and launched on
-  one Windows desktop at 1920×1080 / 125% scaling.
+- **Manual desktop validation.** The CI smoke check covers packaged startup and
+  inference libraries. Live capture and microphone behavior require a Windows desktop.

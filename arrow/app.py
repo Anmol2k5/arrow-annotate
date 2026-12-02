@@ -106,6 +106,23 @@ def main():
     dictation = DictationController(lambda: voice.phase != "mic" and not overlay.isVisible())
     notch.on_dictation_settings = dictation.show_settings
 
+    if os.environ.pop("VELOPACK_FIRSTRUN", None):
+        def show_welcome():
+            dialog = QMessageBox(notch)
+            dialog.setWindowTitle("Welcome to Arrow")
+            dialog.setText("Hover over the pill at the top of your screen to open Arrow.")
+            dialog.setInformativeText(
+                "Dictation settings lets you test your microphone and download a model "
+                "for offline Left Ctrl push-to-talk."
+            )
+            settings_button = dialog.addButton("Set up dictation", QMessageBox.ButtonRole.ActionRole)
+            dialog.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
+            dialog.exec()
+            if dialog.clickedButton() is settings_button:
+                dictation.show_settings()
+
+        QTimer.singleShot(0, show_welcome)
+
     # -- Setup Session Manager --
     session_manager = SessionManager()
 
