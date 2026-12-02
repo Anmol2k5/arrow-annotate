@@ -18,14 +18,23 @@ if __name__ == "__main__":
         try:
             import faster_whisper
             import hf_xet  # noqa: F401
+            import onnxruntime
             import pyaudio  # noqa: F401
             from ctranslate2 import get_supported_compute_types
 
+            import arrow.app  # noqa: F401
+
             assets = Path(faster_whisper.__file__).parent / "assets"
-            if not any(assets.glob("silero_vad*.onnx")):
+            vad = next(assets.glob("silero_vad*.onnx"), None)
+            if vad is None:
                 error = "The bundled Whisper voice activity detection model is missing."
             elif "int8" not in get_supported_compute_types("cpu"):
                 error = "The packaged runtime could not initialize CPU INT8 inference."
+            else:
+                options = onnxruntime.SessionOptions()
+                options.intra_op_num_threads = 1
+                options.inter_op_num_threads = 1
+                onnxruntime.InferenceSession(str(vad), sess_options=options, providers=["CPUExecutionProvider"])
         except Exception:
             import traceback
 

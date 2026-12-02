@@ -5,6 +5,7 @@ mss>=9.0.1
 Pillow
 uiautomation>=2.0
 rapidocr-onnxruntime
+onnxruntime==1.23.2; platform_system == "Windows"
 numpy
 keyboard
 SpeechRecognition
