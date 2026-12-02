@@ -16,8 +16,11 @@ Ship the whole `dist\ArrowAnnotate\` **folder**, not just the exe — the
 executable loads its dependencies from it. Windows CI builds and smoke-checks
 the folder before uploading it as the `ArrowAnnotate-windows` artifact.
 `--check-runtime` returns 0 when the microphone and local INT8 inference
-libraries import and the bundled VAD model is present. It requires neither a
-microphone device nor a Whisper model download.
+libraries import and the bundled VAD model loads on CPU. It requires neither a
+microphone device nor a Whisper model download. Windows systems need the current
+[x64 Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+The bundle contains ONNX Runtime's native libraries and uses the Windows
+redistributable to avoid a collision with the older runtime bundled by Qt.
 
 ## What the spec does, and why
 
