@@ -1,5 +1,7 @@
 # Arrow Annotate
 
+> This branch also contains a [standalone Windows and macOS native preview](native/README.md). The existing Python app remains available below.
+
 Local-first spatial-context tool for coding agents.
 
 ## Install on Windows

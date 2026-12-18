@@ -26,3 +26,10 @@ crash.log
 
 # Environment
 .env
+
+# Native preview build output
+/native/**/bin/
+/native/**/obj/
+/native/**/.build/
+/native/**/dist/
+/native/artifacts/

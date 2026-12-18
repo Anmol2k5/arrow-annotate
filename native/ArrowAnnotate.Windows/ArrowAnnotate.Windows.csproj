@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyTitle>Arrow Annotate</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../ArrowAnnotate.Core/ArrowAnnotate.Core.csproj" /></ItemGroup>
+</Project>

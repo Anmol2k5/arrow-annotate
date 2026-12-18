@@ -1,0 +1,51 @@
+name: Arrow Annotate native macOS
+on:
+  push:
+    branches: [codex/annotate-wpf]
+    paths: ['native/macos/**', '.github/workflows/native-macos.yml']
+  pull_request:
+    paths: ['native/macos/**', '.github/workflows/native-macos.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-macos:
+    name: Package macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify AppKit package
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cd native/macos
+          bash build-app.sh "$RUNNER_TEMP/arrow-mac"
+          app="$RUNNER_TEMP/arrow-mac/Arrow Annotate.app"
+          lipo -verify_arch "$EXPECTED_ARCH" "$app/Contents/MacOS/ArrowAnnotateMac"
+          codesign --verify --strict "$app"
+          out="$RUNNER_TEMP/arrow-mac-artifact"
+          mkdir -p "$out"
+          zip="Arrow-Annotate-macOS-$EXPECTED_ARCH.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$zip"
+          cd "$out"
+          unzip -t "$zip"
+          shasum -a 256 "$zip" > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arrow-annotate-native-macOS-${{ matrix.arch }}
+          path: ${{ runner.temp }}/arrow-mac-artifact/*
+          if-no-files-found: error
+          retention-days: 14
