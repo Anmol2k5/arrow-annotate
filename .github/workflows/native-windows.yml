@@ -12,13 +12,14 @@ permissions:
 
 jobs:
   native-windows:
-    # Server 2025 build 26100 satisfies the Windows 11 installer floor.
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        rid: [win-x64, win-arm64]
+        include:
+          - {rid: win-x64, runner: windows-2025}
+          - {rid: win-arm64, runner: windows-11-arm}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,7 +28,6 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Build solution and test portable logic
-        if: matrix.rid == 'win-x64'
         shell: pwsh
         run: |
           dotnet build native/ArrowAnnotate.sln --configuration Release
@@ -38,11 +38,15 @@ jobs:
         shell: pwsh
         run: |
           ./native/scripts/Publish-Native.ps1 -RuntimeIdentifier '${{ matrix.rid }}' -OutputDirectory (Join-Path $env:RUNNER_TEMP 'arrow-native')
-      - name: Smoke-test the packaged Windows app
-        if: matrix.rid == 'win-x64'
+      - name: Smoke-test packaged app on the native Windows architecture
         shell: pwsh
+        env:
+          TARGET_RID: ${{ matrix.rid }}
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'arrow-native/win-x64/Arrow-Annotate-Native-win-x64.zip'
+          $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          if ("win-$architecture" -ne $env:TARGET_RID) { throw "Runner architecture mismatch: $architecture" }
+          $rid = $env:TARGET_RID
+          $archive = Join-Path $env:RUNNER_TEMP "arrow-native/$rid/Arrow-Annotate-Native-$rid.zip"
           $smoke = Join-Path $env:RUNNER_TEMP 'arrow-native-smoke'
           Expand-Archive -LiteralPath $archive -DestinationPath $smoke
           $app = Join-Path $smoke 'ArrowAnnotate.Windows.exe'
