@@ -35,7 +35,7 @@ private final class Canvas: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
-        NSRectFill(dirtyRect)
+        NSBezierPath(rect: dirtyRect).fill()
         let frame = imageBounds
         guard let pic = screenshot, !frame.isEmpty else {
             let text = "Capture a region or open an image" as NSString
@@ -110,7 +110,7 @@ private final class Canvas: NSView {
         guard let pic = screenshot,
               let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pic.pixelsWide,
                                          pixelsHigh: pic.pixelsHigh, bitsPerSample: 8,
-                                         samplesPerPixel: 4, hasAlpha: true, colorSpaceName: .deviceRGB,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                          bytesPerRow: 0, bitsPerPixel: 0),
               let context = NSGraphicsContext(bitmapImageRep: rep) else { throw AnnotateError.badImage }
         NSGraphicsContext.saveGraphicsState()
@@ -360,7 +360,7 @@ private final class App: NSObject, NSApplicationDelegate {
 }
 
 let app = NSApplication.shared
-let delegate = App()
+private let delegate = App()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
