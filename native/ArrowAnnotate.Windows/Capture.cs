@@ -42,6 +42,9 @@ public static class Capture
             var screenshot = CaptureNativeMethods.ReadMonitor(monitor);
             var overlay = new SelectionWindow(monitor, screenshot);
             overlay.ShowDialog();
+            restoreFocus &= !overlay.LostForeground;
+            if (overlay.Failure is { } failure)
+                throw failure;
             return overlay.Selection;
         }
         finally
@@ -72,9 +75,45 @@ public static class Capture
         }
     }
 
+    private static Int32Rect PhysicalRegion(CaptureNativeMethods.ScreenRect monitor,
+        CaptureNativeMethods.ScreenPoint start, CaptureNativeMethods.ScreenPoint end)
+    {
+        var left = Math.Clamp(Math.Min(start.X, end.X), monitor.Left, monitor.Right);
+        var right = Math.Clamp(Math.Max(start.X, end.X), monitor.Left, monitor.Right);
+        var top = Math.Clamp(Math.Min(start.Y, end.Y), monitor.Top, monitor.Bottom);
+        var bottom = Math.Clamp(Math.Max(start.Y, end.Y), monitor.Top, monitor.Bottom);
+        return left == right || top == bottom ? Int32Rect.Empty :
+            new Int32Rect(left - monitor.Left, top - monitor.Top, right - left, bottom - top);
+    }
+
+    /// <summary>Tests the production crop mapping with no screen or native calls.</summary>
+    internal static void VerifyGeometry()
+    {
+        static CaptureNativeMethods.ScreenPoint Point(int x, int y) => new() { X = x, Y = y };
+        var monitor = new CaptureNativeMethods.ScreenRect { Left = -1920, Top = -300, Right = 0, Bottom = 780 };
+        var inner = new Int32Rect(420, 140, 170, 190);
+        var full = new Int32Rect(0, 0, 1920, 1080);
+        if (PhysicalRegion(monitor, Point(-1500, -160), Point(-1330, 30)) != inner ||
+            PhysicalRegion(monitor, Point(-1330, 30), Point(-1500, -160)) != inner ||
+            PhysicalRegion(monitor, Point(-2200, 810), Point(170, -420)) != full ||
+            !PhysicalRegion(monitor, Point(70, 0), Point(170, 30)).IsEmpty ||
+            !PhysicalRegion(monitor, Point(-1500, 70), Point(-1500, 30)).IsEmpty)
+        {
+            throw new InvalidOperationException("Capture geometry self-test failed.");
+        }
+    }
+
     private sealed class SelectionWindow : Window
     {
+        private const int WmDisplayChange = 0x007E;
+        private const int SwpNoActivate = 0x0010;
+        private const int SwpNoOwnerZOrder = 0x0200;
         private readonly CaptureNativeMethods.ScreenRect _monitor;
+        private readonly SelectionSurface _canvas;
+        private HwndSource? _source;
+        private bool _validationPending;
+        private bool _validated;
+        private bool _closing;
 
         public SelectionWindow(CaptureNativeMethods.ScreenRect monitor, BitmapSource screenshot)
         {
@@ -87,46 +126,132 @@ public static class Capture
             Topmost = true;
             HorizontalContentAlignment = HorizontalAlignment.Stretch;
             VerticalContentAlignment = VerticalAlignment.Stretch;
-            // Do not let a previous app window's ownership clip the selection to that monitor.
-            // Start hidden/small at the intended location; position the HWND in raw pixels.
+            // Start small, then position the HWND in raw pixels before enabling drag.
             Left = monitor.Left;
             Top = monitor.Top;
             Width = 1;
             Height = 1;
-            var canvas = new SelectionSurface(monitor, screenshot, Complete);
-            Content = canvas;
-            SourceInitialized += (_, _) => PositionOverlay();
+            _canvas = new SelectionSurface(monitor, screenshot, Complete) { IsEnabled = false };
+            Content = _canvas;
+            SourceInitialized += (_, _) =>
+            {
+                var handle = new WindowInteropHelper(this).Handle;
+                _source = HwndSource.FromHwnd(handle);
+                _source?.AddHook(ProcessMessage);
+                _ = PositionOverlay();
+            };
             Loaded += (_, _) =>
             {
-                PositionOverlay();
                 _ = Activate();
-                _ = canvas.Focus();
+                QueueValidation();
             };
-            DpiChanged += (_, _) => _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
-                new Action(() => { if (IsVisible) PositionOverlay(); }));
+            DpiChanged += (_, _) =>
+            {
+                if (IsLoaded)
+                    QueueValidation();
+            };
+            Deactivated += (_, _) =>
+            {
+                // Optional activation or an Alt+Tab must not leave a frozen topmost desktop.
+                if (_validated && !_closing)
+                {
+                    LostForeground = true;
+                    Dismiss();
+                }
+            };
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key != Key.Escape)
                     return;
                 e.Handled = true;
-                Close();
+                Dismiss();
+            };
+            Closing += (_, _) =>
+            {
+                _closing = true;
+                _canvas.CancelDrag();
+            };
+            Closed += (_, _) =>
+            {
+                if (_source is { IsDisposed: false })
+                    _source.RemoveHook(ProcessMessage);
+                _source = null;
             };
         }
 
         public BitmapSource? Selection { get; private set; }
+        public Exception? Failure { get; private set; }
+        public bool LostForeground { get; private set; }
 
-        private void PositionOverlay()
+        private void QueueValidation()
+        {
+            if (_closing || _validationPending)
+                return;
+            _validationPending = true;
+            _canvas.CancelDrag();
+            _canvas.IsEnabled = false;
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (_closing || !IsVisible)
+                    return;
+
+                // Loaded/initial DPI negotiation can resize WPF once more. Use the real
+                // client extent at the end, not the WPF logical width or the outer HWND.
+                var positioned = PositionOverlay();
+                _validationPending = false;
+                var handle = new WindowInteropHelper(this).Handle;
+                if (!positioned || !CaptureNativeMethods.ClientMatchesMonitor(handle, _monitor))
+                {
+                    Dismiss(new InvalidOperationException("The capture overlay could not align with this display. Try again after the display settles."));
+                    return;
+                }
+                if (!IsActive || CaptureNativeMethods.GetForegroundWindow() != handle)
+                {
+                    LostForeground = true;
+                    Dismiss(new InvalidOperationException("Windows did not focus the capture overlay. Try the Capture region button."));
+                    return;
+                }
+
+                _validated = true;
+                _canvas.IsEnabled = true;
+                _ = _canvas.Focus();
+            }));
+        }
+
+        private bool PositionOverlay()
         {
             var handle = new WindowInteropHelper(this).Handle;
-            if (handle != IntPtr.Zero)
-                _ = CaptureNativeMethods.SetWindowPos(handle, new IntPtr(-1), _monitor.Left, _monitor.Top,
-                    _monitor.Width, _monitor.Height, 0x0010 | 0x0200);
+            return handle != IntPtr.Zero &&
+                (CaptureNativeMethods.ClientMatchesMonitor(handle, _monitor) ||
+                 CaptureNativeMethods.SetWindowPos(handle, new IntPtr(-1), _monitor.Left, _monitor.Top,
+                    _monitor.Width, _monitor.Height, SwpNoActivate | SwpNoOwnerZOrder));
+        }
+
+        private IntPtr ProcessMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (message == WmDisplayChange && !_closing)
+            {
+                _canvas.CancelDrag();
+                _canvas.IsEnabled = false;
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => Dismiss()));
+            }
+            return IntPtr.Zero;
+        }
+
+        private void Dismiss(Exception? failure = null)
+        {
+            if (_closing)
+                return;
+            Failure = failure;
+            Close();
         }
 
         private void Complete(BitmapSource crop)
         {
+            if (_closing || !_validated || _validationPending)
+                return;
             Selection = crop;
-            Close();
+            Dismiss();
         }
     }
 
@@ -231,15 +356,15 @@ public static class Capture
             }
         }
 
-        private Int32Rect CropRectangle()
+        public void CancelDrag()
         {
-            var left = Math.Clamp(Math.Min(_start.X, _end.X), _monitor.Left, _monitor.Right);
-            var right = Math.Clamp(Math.Max(_start.X, _end.X), _monitor.Left, _monitor.Right);
-            var top = Math.Clamp(Math.Min(_start.Y, _end.Y), _monitor.Top, _monitor.Bottom);
-            var bottom = Math.Clamp(Math.Max(_start.Y, _end.Y), _monitor.Top, _monitor.Bottom);
-            return left == right || top == bottom ? Int32Rect.Empty :
-                new Int32Rect(left - _monitor.Left, top - _monitor.Top, right - left, bottom - top);
+            _dragging = false;
+            if (IsMouseCaptured)
+                ReleaseMouseCapture();
+            InvalidateVisual();
         }
+
+        private Int32Rect CropRectangle() => PhysicalRegion(_monitor, _start, _end);
 
         private static SolidColorBrush FrozenBrush(Color color)
         {
@@ -271,6 +396,7 @@ public sealed class GlobalHotkey : IDisposable
     private readonly Action _callback;
     private HwndSource? _source;
     private IntPtr _handle;
+    private bool _callbackPending;
     private bool _disposed;
 
     public GlobalHotkey(Window window, Action callback)
@@ -294,19 +420,41 @@ public sealed class GlobalHotkey : IDisposable
         if (source is null || !CaptureNativeMethods.RegisterHotKey(handle, Id, ModShift | ModControl | ModNoRepeat, VkSpace))
             return false;
 
-        _handle = handle;
-        _source = source;
-        _source.AddHook(ProcessMessage);
-        return true;
+        try
+        {
+            source.AddHook(ProcessMessage);
+            _handle = handle;
+            _source = source;
+            return true;
+        }
+        catch
+        {
+            _ = CaptureNativeMethods.UnregisterHotKey(handle, Id);
+            throw;
+        }
     }
 
     private IntPtr ProcessMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (!_disposed && message == WmHotkey && wParam.ToInt64() == Id)
+        if (!_disposed && hwnd == _handle && message == WmHotkey && wParam.ToInt64() == Id)
         {
             handled = true;
-            _ = _window.Dispatcher.BeginInvoke(DispatcherPriority.Normal,
-                new Action(() => { if (!_disposed) _callback(); }));
+            if (!_callbackPending)
+            {
+                _callbackPending = true;
+                _ = _window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                {
+                    try
+                    {
+                        if (!_disposed)
+                            _callback();
+                    }
+                    finally
+                    {
+                        _callbackPending = false;
+                    }
+                }));
+            }
         }
         return IntPtr.Zero;
     }
@@ -473,6 +621,23 @@ internal static class CaptureNativeMethods
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    internal static bool ClientMatchesMonitor(IntPtr window, ScreenRect monitor)
+    {
+        var origin = new ScreenPoint();
+        return window != IntPtr.Zero && GetClientRect(window, out var client) && ClientToScreen(window, ref origin) &&
+            origin.X == monitor.Left && origin.Y == monitor.Top &&
+            client.Width == monitor.Width && client.Height == monitor.Height;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr window, out ScreenRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr window, ref ScreenPoint point);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

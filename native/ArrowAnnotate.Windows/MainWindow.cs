@@ -295,33 +295,13 @@ public sealed class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            LoadImage(ReadBitmap(dialog.FileName), null);
+            LoadImage(CaptureFile.Read(dialog.FileName), null);
             Report("Image ready. The original file won't be changed.");
         }
         catch (Exception ex)
         {
             Report("Couldn't open this image: " + ex.Message);
         }
-    }
-
-    private static BitmapSource ReadBitmap(string path)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length > 80 * 1024 * 1024)
-            throw new InvalidDataException("Choose an image below 80 MB.");
-        var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat,
-            BitmapCacheOption.OnDemand);
-        var frame = decoder.Frames[0];
-        if ((long)frame.PixelWidth * frame.PixelHeight > 45_000_000)
-            throw new InvalidDataException("Choose an image below 45 megapixels.");
-        int stride = checked(frame.PixelWidth * 4);
-        var pixels = new byte[checked(stride * frame.PixelHeight)];
-        var converted = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
-        converted.CopyPixels(pixels, stride, 0);
-        var image = BitmapSource.Create(frame.PixelWidth, frame.PixelHeight, 96, 96,
-            PixelFormats.Bgra32, null, pixels, stride);
-        image.Freeze();
-        return image;
     }
 
     private void LoadImage(BitmapSource image, CaptureEntry? entry)
@@ -352,11 +332,7 @@ public sealed class MainWindow : Window
         if (!_dirty && _entry is not null) return _entry;
         try
         {
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(_canvas.Export()));
-            using var png = new MemoryStream();
-            encoder.Save(png);
-            var entry = _store.Save(png.ToArray(), _instruction.Text.Trim());
+            var entry = CaptureFile.Save(_store, _canvas.Export(), _instruction.Text);
             _entry = entry;
             _dirty = false;
             RefreshHistory();
@@ -376,9 +352,7 @@ public sealed class MainWindow : Window
         if (!_canvas.HasImage) return;
         try
         {
-            var data = new DataObject();
-            data.SetImage(_canvas.Export());
-            Clipboard.SetDataObject(data, true);
+            CaptureClipboard.Copy(_canvas.Export());
             Report("Annotated image copied.");
         }
         catch (Exception ex)
@@ -394,10 +368,7 @@ public sealed class MainWindow : Window
         if (entry is null) return;
         try
         {
-            var data = new DataObject();
-            data.SetText(CaptureStore.FormatPrompt(entry), TextDataFormat.UnicodeText);
-            data.SetImage(_canvas.Export());
-            Clipboard.SetDataObject(data, true);
+            CaptureClipboard.Copy(_canvas.Export(), CaptureStore.FormatPrompt(entry));
             Report("Image and prompt copied. Apps that only accept text will paste the prompt.");
         }
         catch (ExternalException ex)
@@ -441,7 +412,7 @@ public sealed class MainWindow : Window
         if (_history.SelectedItem is not HistoryRow row || !CanDiscard()) return;
         try
         {
-            LoadImage(ReadBitmap(row.Entry.ImagePath), row.Entry);
+            LoadImage(CaptureFile.Read(row.Entry.ImagePath), row.Entry);
             Report("Saved capture opened. Changes will be saved as a new capture.");
         }
         catch (Exception ex)

@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 if (-not $IsWindows) {
-    throw 'Run this packaging script on Windows with PowerShell 7 and the .NET 8 SDK.'
+    throw 'Run this packaging script on Windows with PowerShell 7 and the .NET 10 SDK.'
 }
 $project = Join-Path $PSScriptRoot '../ArrowAnnotate.Windows/ArrowAnnotate.Windows.csproj'
 if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {

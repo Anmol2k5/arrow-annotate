@@ -41,9 +41,17 @@ jobs:
           mkdir -p "$out"
           zip="Arrow-Annotate-macOS-$EXPECTED_ARCH.zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$zip"
+          dmg="Arrow-Annotate-macOS-$EXPECTED_ARCH.dmg"
+          bash build-dmg.sh "$app" "$out/$dmg"
           cd "$out"
           unzip -t "$zip"
-          shasum -a 256 "$zip" > SHA256SUMS.txt
+          extracted="$RUNNER_TEMP/arrow-mac-smoke"
+          mkdir -p "$extracted"
+          ditto -x -k "$zip" "$extracted"
+          extracted_app="$extracted/Arrow Annotate.app"
+          codesign --verify --strict "$extracted_app"
+          "$extracted_app/Contents/MacOS/ArrowAnnotateMac" --smoke-test
+          shasum -a 256 "$zip" "$dmg" > SHA256SUMS.txt
           shasum -a 256 -c SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

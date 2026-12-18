@@ -73,20 +73,17 @@ internal sealed class EditorCanvas : FrameworkElement
             Math.Clamp((p.Y - rect.Top) * _image.PixelHeight / rect.Height, 0, _image.PixelHeight));
     }
 
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    internal bool TryBeginStroke(Point p)
     {
-        var p = e.GetPosition(this);
         var rect = ImageRect();
-        if (_image is null || rect.IsEmpty || !rect.Contains(p)) return;
-        Focus();
-        if (!CaptureMouse()) return;
+        if (_image is null || rect.IsEmpty || !rect.Contains(p)) return false;
         var target = ImagePoint(p, rect);
         _active = new Stroke(CurrentTool, new List<Point> { target, target });
-        e.Handled = true;
         InvalidateVisual();
+        return true;
     }
 
-    private void UpdateActive(Point p)
+    internal void ContinueStroke(Point p)
     {
         if (_active is null) return;
         var rect = ImageRect();
@@ -98,29 +95,48 @@ internal sealed class EditorCanvas : FrameworkElement
             if ((target - points[^1]).Length >= 0.5) points.Add(target);
         }
         else points[^1] = target;
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        if (_active is null || !IsMouseCaptured) return;
-        UpdateActive(e.GetPosition(this));
         InvalidateVisual();
-        e.Handled = true;
     }
 
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    internal void FinishStroke(Point p)
     {
         if (_active is null) return;
-        UpdateActive(e.GetPosition(this));
+        ContinueStroke(p);
         var stroke = _active;
         _active = null;
-        ReleaseMouseCapture();
         if (stroke.Kind == Tool.Pen || (stroke.Points[0] - stroke.Points[^1]).Length >= 2)
         {
             _strokes.Add(stroke);
             DrawingChanged?.Invoke();
         }
         InvalidateVisual();
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        if (!ImageRect().Contains(e.GetPosition(this))) return;
+        Focus();
+        if (!CaptureMouse()) return;
+        if (!TryBeginStroke(e.GetPosition(this)))
+        {
+            ReleaseMouseCapture();
+            return;
+        }
+        e.Handled = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (_active is null || !IsMouseCaptured) return;
+        ContinueStroke(e.GetPosition(this));
+        e.Handled = true;
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        if (_active is null) return;
+        FinishStroke(e.GetPosition(this));
+        ReleaseMouseCapture();
         e.Handled = true;
     }
 

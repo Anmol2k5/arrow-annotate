@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -16,7 +17,7 @@ private enum AnnotateError: LocalizedError {
 
 private final class Canvas: NSView {
     var screenshot: NSBitmapImageRep? {
-        didSet { strokes = []; needsDisplay = true }
+        didSet { strokes = []; drawing = false; needsDisplay = true }
     }
     private var strokes = [[CGPoint]]()
     private let ink = NSColor(srgbRed: 1, green: 0.29, blue: 0.20, alpha: 1)
@@ -87,19 +88,36 @@ private final class Canvas: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let point = normalized(event) else { return }
-        strokes.append([point])
+        if let point = normalized(event) { beginMark(point) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if let point = normalized(event, clamp: true) { extendMark(point) }
+    }
+
+    override func mouseUp(with event: NSEvent) { endMark() }
+
+    func beginMark(_ normalizedPoint: CGPoint) {
+        strokes.append([normalizedPoint])
         drawing = true
         needsDisplay = true
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        guard drawing, !strokes.isEmpty, let point = normalized(event, clamp: true) else { return }
-        strokes[strokes.count - 1].append(point)
+    func extendMark(_ normalizedPoint: CGPoint) {
+        guard drawing, !strokes.isEmpty else { return }
+        strokes[strokes.count - 1].append(normalizedPoint)
         needsDisplay = true
     }
 
-    override func mouseUp(with event: NSEvent) { drawing = false }
+    func endMark() { drawing = false }
+
+    func loadImage(_ url: URL) throws {
+        let data = try Data(contentsOf: url)
+        guard let rep = NSBitmapImageRep(data: data), rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+            throw AnnotateError.badImage
+        }
+        screenshot = rep
+    }
 
     func undoStroke() {
         _ = strokes.popLast()
@@ -222,11 +240,7 @@ private final class App: NSObject, NSApplicationDelegate {
     }
 
     private func loadImage(_ url: URL) throws {
-        let data = try Data(contentsOf: url)
-        guard let rep = NSBitmapImageRep(data: data), rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
-            throw AnnotateError.badImage
-        }
-        canvas.screenshot = rep
+        try canvas.loadImage(url)
         status.stringValue = "Draw on the image, then type an instruction."
     }
 
@@ -324,23 +338,9 @@ private final class App: NSObject, NSApplicationDelegate {
 
     @objc private func save() {
         do {
-            let text = instruction.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { throw AnnotateError.noInstruction }
+            let text = try CaptureBundle.validatedInstruction(instruction.string)
             let bytes = try canvas.png()
-            let root = try capturesRoot()
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let id = UUID().uuidString
-            let folder = root.appendingPathComponent(id, isDirectory: true)
-            let pending = root.appendingPathComponent(".pending-\(id)", isDirectory: true)
-            let filename = "annotated.png"
-            let prompt = "# Arrow Annotate\n\nImage: \(folder.appendingPathComponent(filename).path)\n\n## Instruction\n\(text)\n"
-            try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: pending) }
-            try bytes.write(to: pending.appendingPathComponent(filename), options: .atomic)
-            try Data(prompt.utf8).write(to: pending.appendingPathComponent("prompt.md"), options: .atomic)
-            try FileManager.default.moveItem(at: pending, to: folder)
+            let (folder, prompt) = try CaptureBundle.write(png: bytes, instruction: text, root: capturesRoot())
             lastSaved = (png: bytes, prompt: prompt)
 
             let item = NSPasteboardItem()
@@ -359,8 +359,106 @@ private final class App: NSObject, NSApplicationDelegate {
     }
 }
 
-let app = NSApplication.shared
-private let delegate = App()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+private enum CaptureBundle {
+    static func validatedInstruction(_ instruction: String) throws -> String {
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AnnotateError.noInstruction }
+        return text
+    }
+
+    static func write(png: Data, instruction: String, root: URL) throws -> (folder: URL, prompt: String) {
+        let text = try validatedInstruction(instruction)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let id = UUID().uuidString
+        let folder = root.appendingPathComponent(id, isDirectory: true)
+        let pending = root.appendingPathComponent(".pending-\(id)", isDirectory: true)
+        let filename = "annotated.png"
+        let prompt = "# Arrow Annotate\n\nImage: \(folder.appendingPathComponent(filename).path)\n\n## Instruction\n\(text)\n"
+        try fm.createDirectory(at: pending, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: pending) }
+        try png.write(to: pending.appendingPathComponent(filename), options: .atomic)
+        try Data(prompt.utf8).write(to: pending.appendingPathComponent("prompt.md"), options: .atomic)
+        try fm.moveItem(at: pending, to: folder)
+        return (folder, prompt)
+    }
+}
+
+private struct SmokeFailure: LocalizedError {
+    let detail: String
+    var errorDescription: String? { detail }
+
+    static func require(_ condition: Bool, _ detail: String) throws {
+        if !condition { throw Self(detail: detail) }
+    }
+}
+
+@MainActor
+private func runSmokeTest() throws {
+    let fm = FileManager.default
+    let workspace = fm.temporaryDirectory.appendingPathComponent("Arrow Smoke \(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: workspace, withIntermediateDirectories: false,
+                           attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: workspace) }
+
+    let width = 96, height = 64
+    guard let fixture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                                         bitsPerPixel: 0) else { throw AnnotateError.badImage }
+    for y in 0..<height {
+        for x in 0..<width { fixture.setColor(.black, atX: x, y: y) }
+    }
+    guard let fixturePNG = fixture.representation(using: .png, properties: [:]) else { throw AnnotateError.badImage }
+    let input = workspace.appendingPathComponent("fixture.png")
+    try fixturePNG.write(to: input, options: .atomic)
+    // Use the same view methods as the interactive editor, without giving the app a window.
+    let canvas = Canvas(frame: CGRect(x: 0, y: 0, width: 360, height: 260))
+    try canvas.loadImage(input)
+    canvas.beginMark(CGPoint(x: 0.2, y: 0.5))
+    canvas.extendMark(CGPoint(x: 0.8, y: 0.5))
+    canvas.endMark()
+    let png = try canvas.png()
+
+    func hasMark(_ bitmap: NSBitmapImageRep) -> Bool {
+        (30...34).contains { row in
+            guard let c = bitmap.colorAt(x: 48, y: row)?.usingColorSpace(.deviceRGB) else { return false }
+            return c.redComponent > 0.55 && c.redComponent > c.greenComponent * 1.4
+        }
+    }
+    guard let annotated = NSBitmapImageRep(data: png) else { throw AnnotateError.badImage }
+    try SmokeFailure.require(annotated.pixelsWide == width && annotated.pixelsHigh == height, "export changed pixel dimensions")
+    try SmokeFailure.require(hasMark(annotated), "annotated export does not contain ink")
+    canvas.undoStroke()
+    guard let clean = NSBitmapImageRep(data: try canvas.png()) else { throw AnnotateError.badImage }
+    try SmokeFailure.require(!hasMark(clean), "undo did not clear the last stroke")
+
+    let line = "Explain the marked region — कोई नेटवर्क नहीं.\nKeep the original dimensions."
+    let captures = workspace.appendingPathComponent("captures", isDirectory: true)
+    let saved = try CaptureBundle.write(png: png, instruction: " \n" + line + "\n ", root: captures)
+    let pngPath = saved.folder.appendingPathComponent("annotated.png")
+    let promptPath = saved.folder.appendingPathComponent("prompt.md")
+    let diskPNG = try Data(contentsOf: pngPath)
+    let diskPrompt = try String(contentsOf: promptPath, encoding: .utf8)
+    try SmokeFailure.require(diskPNG == png, "saved image bytes differ from export")
+    try SmokeFailure.require(diskPrompt == saved.prompt && diskPrompt.contains(pngPath.path)
+                             && diskPrompt.hasSuffix(line + "\n"), "saved prompt lost path, text, or encoding")
+    let captureNames = try fm.contentsOfDirectory(atPath: captures.path)
+    try SmokeFailure.require(captureNames == [saved.folder.lastPathComponent], "capture was not committed cleanly")
+    print("PASS: Arrow Annotate macOS import, markup, PNG export and capture bundle")
+}
+
+if CommandLine.arguments.dropFirst().contains("--smoke-test") {
+    do { try MainActor.assumeIsolated { try runSmokeTest() } } catch {
+        FileHandle.standardError.write(Data("FAIL: Arrow Annotate macOS smoke: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+} else {
+    let app = NSApplication.shared
+    let delegate = App()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    app.run()
+    // NSApplication holds its delegate weakly; keep it alive across the event loop.
+    withExtendedLifetime(delegate) {}
+}
