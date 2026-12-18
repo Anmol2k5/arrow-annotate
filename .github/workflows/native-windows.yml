@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   native-windows:
-    runs-on: windows-2022
+    # Server 2025 build 26100 satisfies the Windows 11 installer floor.
+    runs-on: windows-2025
     timeout-minutes: 25
     strategy:
       fail-fast: false
