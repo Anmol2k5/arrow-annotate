@@ -33,7 +33,9 @@ jobs:
           cd native/macos
           bash build-app.sh "$RUNNER_TEMP/arrow-mac"
           app="$RUNNER_TEMP/arrow-mac/Arrow Annotate.app"
-          lipo -verify_arch "$EXPECTED_ARCH" "$app/Contents/MacOS/ArrowAnnotateMac"
+          actual_arch="$(lipo -archs "$app/Contents/MacOS/ArrowAnnotateMac")"
+          printf 'App architecture: %s (expected %s)\n' "$actual_arch" "$EXPECTED_ARCH"
+          test "$actual_arch" = "$EXPECTED_ARCH"
           codesign --verify --strict "$app"
           out="$RUNNER_TEMP/arrow-mac-artifact"
           mkdir -p "$out"
