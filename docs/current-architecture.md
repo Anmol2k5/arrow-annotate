@@ -34,10 +34,10 @@ implementation as it exists, not an aspirational design._
 
 ```mermaid
 flowchart TD
-    A[User: notch button or Ctrl+Shift+Space] --> B[SessionManager.start_session<br/>IDLE → STARTING → ANNOTATING]
+    A[User: notch button or Ctrl+Alt] --> B[SessionManager.start_session<br/>IDLE → STARTING → ANNOTATING]
     B --> C[SelectionOverlay.show_overlay<br/>source + optional destination strokes]
     B --> D[VoiceInput.start_listening<br/>capture_id scoped]
-    C -->|Ctrl+Shift+Space or Ctrl+Shift+Enter| E[selection_complete signal]
+    C -->|Ctrl+Alt| E[selection_complete signal]
     C -->|Esc| C2[cancelled signal → session CANCELLED, no screenshot]
     D -->|transcript| F[on_voice_result stores text]
     E --> G[on_selection: transition COLLECTING_CONTEXT<br/>hide overlay, grab cursor + window title]

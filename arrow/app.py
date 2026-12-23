@@ -13,6 +13,7 @@ from arrow.capture.point_capture import PointCaptureCoordinator, PointCaptureReq
 from arrow.capture.screenshot_service import ScreenshotService
 from arrow.capture.session import Annotation, CaptureMode, CaptureState, SessionManager
 from arrow.context.orchestrator import ContextOrchestrator
+from arrow.core.hotkey import capture_listener
 from arrow.core.threads import UiBridge
 from arrow.server.agent_actions import AgentActionError, AgentActions
 from arrow.server.server import AgentServer
@@ -274,11 +275,7 @@ def main():
             finish_annotation()
 
     def finish_annotation():
-        """Complete the active capture (finish hotkey / voice result).
-
-        A no-op when no capture is running, so the Ctrl+Shift+Enter hotkey
-        or a stray voice result can never start anything.
-        """
+        """Complete an active capture if one is running."""
         nonlocal is_annotating
         if not is_annotating:
             return
@@ -335,13 +332,13 @@ def main():
         if is_annotating:
             lowered = err.lower()
             if "understand" in lowered:
-                message = "Voice wasn't understood — keep drawing, then press Ctrl+Shift+Space"
+                message = "Voice wasn't understood — keep drawing, then press Ctrl+Alt"
             elif "no microphone" in lowered:
-                message = "No microphone — finish with Ctrl+Shift+Space"
+                message = "No microphone — finish with Ctrl+Alt"
             elif "speech recognition error" in lowered:
-                message = "Voice service offline — finish with Ctrl+Shift+Space"
+                message = "Voice service offline — finish with Ctrl+Alt"
             else:
-                message = "Voice unavailable — finish with Ctrl+Shift+Space"
+                message = "Voice unavailable — finish with Ctrl+Alt"
             notch.set_status(message)
 
     voice.result_ready.connect(on_voice_result)
@@ -584,17 +581,13 @@ def main():
     # -- Signal bridge to safely handle global hotkey from background listener thread --
     class HotkeyBridge(QObject):
         triggered = pyqtSignal()
-        finish_triggered = pyqtSignal()
 
     hotkey_bridge = HotkeyBridge()
     hotkey_bridge.triggered.connect(toggle_annotation)
-    hotkey_bridge.finish_triggered.connect(finish_annotation)
-
+    remove_hook = None
     try:
         import keyboard
-        keyboard.add_hotkey("ctrl+shift+space", hotkey_bridge.triggered.emit)
-        # Explicit finish: never starts a capture, only completes one.
-        keyboard.add_hotkey("ctrl+shift+enter", hotkey_bridge.finish_triggered.emit)
+        remove_hook = keyboard.hook(capture_listener(hotkey_bridge.triggered.emit))
     except Exception as e:
         log.warning("Could not register global hotkey: %s", e)
 
@@ -618,8 +611,8 @@ def main():
     def _cleanup():
         log.info("Shutting down Arrow Annotate")
         try:
-            import keyboard
-            keyboard.unhook_all_hotkeys()
+            if remove_hook is not None:
+                remove_hook()
         except Exception as e:
             log.debug("Hotkey cleanup failed: %s", e)
         try:

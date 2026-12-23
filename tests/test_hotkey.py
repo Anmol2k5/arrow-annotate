@@ -34,3 +34,28 @@ def test_hotkey_bridge_cross_thread_trigger():
     app.exec()
 
     assert called_on_main is True
+
+
+def test_standalone_capture_shortcut():
+    from types import SimpleNamespace
+
+    from arrow.core.hotkey import capture_listener
+
+    calls = []
+    handle = capture_listener(lambda: calls.append(True))
+
+    def send(*events):
+        for event in events:
+            name = event[1:]
+            handle(SimpleNamespace(name=name, scan_code=ord(name[0]),
+                                   event_type="down" if event.startswith("+") else "up"))
+
+    send("+ctrl", "+alt", "+alt")
+    assert not calls
+    send("-alt", "-ctrl")
+    assert len(calls) == 1
+    send("+ctrl", "+alt", "+delete", "-delete", "-ctrl", "-alt")
+    send("+ctrl", "+alt gr", "-alt gr", "-ctrl")
+    assert len(calls) == 1
+    send("+left alt", "+right ctrl", "-right ctrl", "-left alt")
+    assert len(calls) == 2

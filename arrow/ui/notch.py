@@ -763,7 +763,7 @@ class ScreenshotsView(QWidget):
         pill_layout.setSpacing(8)
 
         capture_btn = QPushButton("✦  Capture")
-        capture_btn.setToolTip("Draw an annotation • Ctrl+Shift+Space")
+        capture_btn.setToolTip("Draw an annotation • Ctrl+Alt")
         capture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         capture_btn.setStyleSheet("""
             QPushButton {
@@ -781,7 +781,7 @@ class ScreenshotsView(QWidget):
         pill_layout.addWidget(capture_btn)
 
         point_btn = QPushButton("⊙  Point")
-        point_btn.setToolTip("Click one element to capture it • Ctrl+Shift+Space")
+        point_btn.setToolTip("Click one element to capture it • Ctrl+Alt")
         point_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         point_btn.setStyleSheet("""
             QPushButton {
@@ -900,7 +900,7 @@ class ScreenshotsView(QWidget):
 
         add_btn = QPushButton("+  New")
         add_btn.setFixedSize(76, 32)
-        add_btn.setToolTip("New annotation • Ctrl+Shift+Space")
+        add_btn.setToolTip("New annotation • Ctrl+Alt")
         add_btn.setStyleSheet("""
             QPushButton {
                 background: #2059B0;
@@ -952,7 +952,7 @@ class ScreenshotsView(QWidget):
         layout.addLayout(row2)
 
         # --- Cards Area ---
-        self._empty_state = QLabel("No captures yet\nStart by drawing on your screen with Ctrl+Shift+Space")
+        self._empty_state = QLabel("No captures yet\nStart by drawing on your screen with Ctrl+Alt")
         self._empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_state.setWordWrap(True)
         self._empty_state.setStyleSheet(
@@ -987,9 +987,9 @@ class ScreenshotsView(QWidget):
             self,
             "Arrow Annotate — Quick start",
             "1. Select a project with the folder icon.\n"
-            "2. Press Ctrl+Shift+Space (or click Capture).\n"
+            "2. Press Ctrl+Alt (or click Capture).\n"
             "3. Draw around a UI element; optionally draw a destination.\n"
-            "4. Press Ctrl+Shift+Space or Ctrl+Shift+Enter to finish.\n"
+            "4. Press Ctrl+Alt to finish.\n"
             "   Press Esc to cancel without capturing.\n"
             "5. Review the screenshot, edit/copy the instruction, "
             "or send it to an installed coding agent.\n\n"

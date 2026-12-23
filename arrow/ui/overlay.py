@@ -614,7 +614,7 @@ class SelectionOverlay(QWidget):
         hint = (
             "Click the element to capture   ·   Esc cancels"
             if self._capture_mode is CaptureMode.POINT
-            else "1 Current  →  2 Destination   ·   Ctrl+Shift+Enter finishes · Esc cancels"
+            else "1 Current  →  2 Destination   ·   Ctrl+Alt finishes · Esc cancels"
         )
         painter.drawText(
             bx, by, banner_w, banner_h,

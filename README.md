@@ -41,7 +41,7 @@ loopback binding). Non-loopback hosts are rejected unless
 
 ## Usage
 
-Arrow has two capture modes. **Ctrl+Shift+Space** launches whichever mode is
+Arrow has two capture modes. Press and release **Ctrl+Alt** to launch whichever mode is
 currently selected; the notch's **Capture** and **Point** buttons set it.
 
 ### Point mode — one click is one capture
@@ -64,11 +64,11 @@ currently selected; the notch's **Capture** and **Point** buttons set it.
 
 ### Annotate mode — freehand regions
 
-- Click **✦ Capture** (or press **Ctrl+Shift+Space**), then draw a source
+- Click **✦ Capture** (or press **Ctrl+Alt**), then draw a source
   region; draw a second stroke for an optional destination. A blue gesture
   trail follows the pointer and fades over about 3 seconds, while the
   red/green source/destination marks remain until you finish.
-- Press **Ctrl+Shift+Space** again or **Ctrl+Shift+Enter** to finish;
+- Press **Ctrl+Alt** again to finish;
   press **Esc** to cancel the capture without taking a screenshot.
   Starting without drawing any stroke and finishing captures the full
   screen; cancelling never does.
